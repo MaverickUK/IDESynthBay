@@ -1,0 +1,26 @@
+.DS_Store
+
+# Firmware build and test output
+.pio/
+.vscode/
+__pycache__/
+.pytest_cache/
+firmware/host/runs/
+firmware/host/.venv/
+firmware/src/*.pio.h
+firmware/src/welcome_text.h
+firmware/host/rig.env
+
+# Personal Claude Code settings
+.claude/settings.local.json
+
+# KiCad local state
+hardware/*-backups/
+hardware/*.kicad_prl
+hardware/fp-info-cache
+hardware/_autosave-*
+hardware/~*.lck
+hardware/fab/
+
+# Structurizr local index and logs
+docs/architecture/.structurizr/

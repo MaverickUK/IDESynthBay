@@ -1,0 +1,318 @@
+; Slice 1 onwards: serve IDE register accesses, using IORDY to buy time.
+;
+; Pin mapping (see ide_bus.cpp; bit numbers as in bus_sample.h):
+;   IN_BASE  = GPIO4 (DD0): one 32-bit pin read is a full access sample
+;   OUT_BASE = GPIO4, 16 pins: DD0-DD15, driven only during reads
+;   SIDE-SET = GPIO28 (IORDY), as a pin direction: 1 = pull low, 0 = release.
+;              Its output value is preset to 0, so the pin is never driven high.
+;   JMP_PIN  = GPIO26 (DIOR#)
+;   STATUS   = all ones while the RX FIFO has room for another word
+;
+; The timing problem: IORDY must be low within 35 ns (tA) of DIOR# falling,
+; or the host will not wait. Chip selects and DA2-0 are valid at least 70 ns
+; (t1) before the strobe, so this program pulls IORDY low as soon as a chip
+; select is asserted and holds it there until it is ready, with no race
+; against the strobe. Holding IORDY low between cycles is harmless: the host
+; only samples it during a strobe.
+;
+; Each access produces one RX FIFO word: the pin sample (bus_sample.h).
+;   Read:  sample with DIOR# low. Core 1 must answer with one TX FIFO word:
+;          bits 0-15 the value for DD0-15, bits 16-31 which of them to drive
+;          (all, or none for a read that isn't the drive's: an ISA card's CS1#
+;          covers 3F0-3F7, where the floppy controller answers 3F2-3F5).
+;          IORDY stays low until it arrives.
+;   Write: a sample taken as DIOW# rises, about 5 ns after (ATA holds the
+;          data 10-30 ns, t4), with the DIOW# bit forced to 0 (asserted) and
+;          bits 24-31 to 0, so core 1 reads it as the write it was. No reply.
+;          A write doesn't wait for core 1, so a burst (256 data words for
+;          WRITE SECTORS) can outrun it. If the RX FIFO is full, the program
+;          stalls on its autopush with IORDY low, so the host's next access
+;          waits instead of words being lost.
+;
+; IORDY goes low at a chip select and stays low until a strobe comes or the
+; chip select goes; the armed loop doesn't touch it. ISA cards select the
+; drive from the address alone, so memory and DRAM refresh cycles can select
+; it too, and pass IORDY to IOCHRDY, which stalls such a cycle for good (an
+; ICL 386 froze, 0.21.0). With HDDSYNTH.INI's `isa = on`, iordy_watchdog.pio
+; runs beside this program and releases IORDY when it has been held for
+; about 23 us; the program pulls it low again at its next `arm` or `read`.
+;
+.pio_version 1
+.program ide_bus
+.side_set 1 opt pindirs
+
+public write:
+    wait 1 gpio 27          side 0  ; release IORDY; wait for DIOW# to rise
+    in pins, 23                     ; DD, DA, CS#, LED, DIOR#: the data 5 ns after
+    in null, 9              side 1  ; DIOW# (and up) as 0; autopush. IORDY low again,
+                                    ; and held while the RX FIFO is full
+public arm:
+    nop                     side 1  ; a chip select is asserted: IORDY low
+public armed:
+    mov osr, ~pins                  ; sample, inverted (asserted = 1)
+    out null, 19                    ; drop DD0-15, DA0-2
+    out x, 2                        ; x = CS0#/CS1# asserted
+    jmp !x idle                     ; chip select gone without a strobe
+    jmp pin not_read                ; DIOR# high (read from the pin, unsynchronised)
+public read:
+    in pins, 32             side 1  ; which register (autopush: core 1 looks it up);
+                                    ; IORDY low, if the watchdog had released it
+    pull block                      ; its value
+    out pins, 16                    ; onto DD0-15 (still inputs)
+    out pindirs, 16         [7]     ; drive DD0-15 (bits 16-31: all ones, or none for a
+                                    ; register that isn't the drive's), then let them settle: IORDY rises
+                                    ; 8 cycles (40 ns at 200 MHz) later. ATA asks only
+                                    ; that data be valid when IORDY rises (tRD = 0), and
+                                    ; the host's pull-up adds its rise time on top.
+    wait 1 jmppin           side 0  ; release IORDY; hold the data until DIOR# rises
+    mov pindirs, null               ; release DD0-15
+.wrap_target
+public idle:
+    mov osr, ~pins          side 0  ; release IORDY; sample, inverted (asserted = 1)
+    out null, 19                    ; drop DD0-15, DA0-2
+    out x, 2                        ; x = CS0#/CS1# asserted
+    jmp x-- arm
+.wrap
+public not_read:
+    out null, 2                     ; LED, DIOR#
+    out x, 1                        ; DIOW# asserted?
+    jmp x-- write
+    jmp armed
+
+; ---- The data lane (`early_answers = off`, `isa = off`: the default bus) -------
+;
+; As ide_bus, but data register reads never reach core 1: a second state
+; machine in this block, ide_data_in, answers them from its TX FIFO, which an
+; RP2350 DMA channel keeps filled from the sector buffer (ide_bus.cpp, as
+; ide_dma_read is fed in multiword DMA). Core 1 starts the channel when a
+; data-in block begins (IDENTIFY, each sector), before the host can see DRQ,
+; and catches the device up once per block rather than once per word. So a
+; data read is answered within about 100 ns of DIOR# falling whatever core 1
+; is doing, and core 1, no longer swamped by data words, answers the status
+; reads between blocks promptly. Register reads and every write, the data
+; register's included, are served as ide_bus serves them.
+;
+; At the strobe the program reads the address (Y = 16, the data register's:
+; DA2-0 = 0, CS0# low, CS1# high, set by the C side). A data read raises IRQ 4
+; for ide_data_in, which drives DD; this program releases IORDY 40 ns later,
+; as ide_bus does after driving a register's value, and releases DD when
+; DIOR# rises. Both programs write the block's shared pin directions; only one
+; drives DD in any access. IORDY is pulled low at the chip select as ide_bus
+; does, and on every pass while selected: nothing else releases it here, since
+; ide_bus and ide_data_in fill the block's 32 instructions and leave no room
+; for iordy_watchdog. `isa = on` (ISA cards, which need the watchdog) keeps
+; ide_bus; `early_answers = on` keeps ide_bus_early.
+;
+; Pin mapping as ide_bus; autopush at 32.
+
+.program ide_bus_data
+.side_set 1 opt pindirs
+public not_read:                    ; from `armed`: OSR holds the inverted sample's top
+    out null, 2                     ; LED, DIOR#
+    out x, 1                        ; DIOW# asserted?
+    jmp !x armed                    ; no strobe yet
+public write:
+    wait 1 gpio 27          side 0  ; release IORDY; wait for DIOW# to rise
+    in pins, 23                     ; DD, DA, CS#, LED, DIOR#: the data 5 ns after
+    in null, 9              side 1  ; DIOW# (and up) as 0; autopush. IORDY low again,
+                                    ; and held while the RX FIFO is full
+public armed:
+    mov osr, ~pins          side 1  ; a chip select is asserted: IORDY low; sample,
+                                    ; inverted (asserted = 1)
+    out null, 19                    ; drop DD0-15, DA0-2
+    out x, 2                        ; x = CS0#/CS1# asserted
+    jmp !x idle                     ; chip select gone without a strobe
+    jmp pin not_read                ; DIOR# high (read from the pin, unsynchronised)
+public read:
+    mov osr, pins                   ; which register
+    out null, 16                    ; drop DD0-15
+    out x, 5                        ; x = DA2-0, CS0#, CS1#
+    jmp x!=y regread
+    irq set 4               [7]     ; the data register: ide_data_in drives the next
+                                    ; word (within 3 cycles); let it settle 40 ns, as
+                                    ; regread does, before IORDY rises
+    jmp tail                        ; (the jump here, not in regread: a register read,
+                                    ; core 1's, is the one with no time to spare)
+regread:
+    in pins, 32                     ; which register (autopush: core 1 looks it up)
+    pull block                      ; its value
+    out pins, 16                    ; onto DD0-15 (still inputs)
+    out pindirs, 16         [7]     ; drive DD0-15 (bits 16-31: all ones, or none for a
+                                    ; register that isn't the drive's), then let them
+                                    ; settle, as ide_bus does
+tail:
+    wait 1 jmppin           side 0  ; release IORDY; hold the data until DIOR# rises
+    mov pindirs, null               ; release DD0-15, whichever program drove them
+.wrap_target
+public idle:
+    mov osr, ~pins          side 0  ; release IORDY; sample, inverted (asserted = 1)
+    out null, 19                    ; drop DD0-15, DA0-2
+    out x, 2                        ; x = CS0#/CS1# asserted
+    jmp x-- armed
+.wrap
+
+; The data lane's second state machine: data register reads, from its TX
+; FIFO. Each FIFO word is a data word in both halves (DMA writes 16 bits,
+; which the bus replicates); `out pins, 16` takes the low half. The word is
+; pulled before the read, so it's there to drive at once. It drives DD only
+; when ide_bus_data has seen a data read (IRQ 4) and leaves the release to it,
+; when DIOR# rises; then it waits for that before taking the next word, so
+; once the block's last word has been read it takes the spare word the DMA
+; channel adds, and an empty FIFO with the channel idle tells core 1 the host
+; has read the whole block. Core 1 restarts it (empty FIFO, IRQ 4 clear)
+; before each block.
+;
+; Pin mapping: OUT_BASE = GPIO4 (DD0), 16 pins; wait gpio 26 = DIOR#.
+
+.program ide_data_in
+.wrap_target
+    pull block                      ; the next word
+    wait 1 irq 4                    ; a data register read has begun (clears the flag)
+    out pins, 16                    ; the word onto DD0-15
+    mov pindirs, ~null              ; drive them
+    wait 1 gpio 26                  ; DIOR# rises: the host has the word
+.wrap
+
+; ---- Early answers (HDDSYNTH.INI `early_answers = on`, docs/no-iordy.md) -------
+;
+; As ide_bus, but core 1 is asked for a register's value at the chip select,
+; not at the strobe, so the answer is waiting in the TX FIFO when DIOR# falls:
+; t1 (70 ns or more) sooner, for hosts that don't wait for IORDY (a PIIX in
+; its compatible timing, during the BIOS's detection). Each access produces:
+;   an answer request, at `arm`: DD, DA, CS# with bits 21-31 zero, so both
+;     strobe bits read as asserted, which no real access shows. Core 1 answers
+;     it with one TX word, as it answers a read in ide_bus.
+;   then, for a read, a sample taken during the strobe (DIOW# high), so core 1
+;     applies its side effects; for a write, the write's sample as in ide_bus.
+; A write throws its answer away, and so does an address or chip select that
+; changes while armed (Y holds the one asked about), which then asks again.
+; After every access the program arms again and asks again: for a run of data
+; reads, the next word is in the FIFO before the host's next strobe.
+; IORDY is pulled low at the chip select as in ide_bus, and released once the
+; data is driven, so hosts that wait for it still can.
+; 32 instructions: no room for iordy_watchdog beside it.
+
+.program ide_bus_early
+.side_set 1 opt pindirs
+
+public write:
+    in pins, 23                     ; DD, DA, CS#, LED, DIOR#, while DIOW# is still low
+                                    ; (not_read's delay let the data settle). After it
+                                    ; rises a PIIX in compatible timing lets DD go at
+                                    ; once: sampled then, lines floated high (0.23.11)
+    in null, 9                      ; DIOW# (and up) as 0: a write; autopush. IORDY still
+                                    ; low from `arm`: a waiting host is held meanwhile
+    pull block                      ; this address's answer: not needed, and only now
+    wait 1 gpio 27          side 0  ; release IORDY; wait for DIOW# to rise
+    jmp idle                side 1 [7]  ; IORDY low again at once, for a next write with CS
+                                    ; held (`idle` lets it go if nothing is selected).
+                                    ; Arm only once a chip select is there: the host may
+                                    ; have dropped it, and asking about no address costs
+                                    ; the next access a request it must throw away. The
+                                    ; delay lets the chip select's hold (t9) pass first
+public arm:
+    in pins, 21             side 1  ; IORDY low; ask core 1 for this address's value:
+    in null, 11                     ; bits 21-31 zero mark an answer request; autopush
+    mov osr, pins
+    out null, 16
+    out y, 5                        ; Y = DA2-0, CS0#, CS1#: the address asked about
+public armed:
+    mov osr, pins
+    out null, 16
+    out x, 5
+    jmp x!=y rearm                  ; the address or chip select changed, or went
+    jmp pin not_read                ; DIOR# high (read from the pin, unsynchronised)
+public read:
+    pull block              side 1  ; the answer (IORDY held low until it's here)
+    out pins, 16                    ; onto DD0-15 (still inputs)
+    out pindirs, 16         [7]     ; drive them (bits 16-31: all, or none), and settle
+    in pins, 32                     ; the read, for its side effects; autopush
+    wait 1 jmppin           side 0  ; release IORDY; hold the data until DIOR# rises
+    mov pindirs, null       [7]     ; release DD0-15; let the chip select's hold (t9) pass
+.wrap_target
+public idle:
+    mov osr, ~pins                  ; sample, inverted (asserted = 1)
+    out null, 19                    ; drop DD0-15, DA0-2
+    out x, 2                        ; x = CS0#/CS1# asserted
+    jmp x-- arm                     ; selected: arm, with IORDY still low if it was
+    nop                     side 0  ; nothing selected: release IORDY. Only here, so a new
+                                    ; address asked about after a discard never sees it
+                                    ; released mid-strobe
+.wrap
+public not_read:
+    out null, 2                     ; LED, DIOR#
+    out x, 1                        ; DIOW#, as it is (0 = asserted)
+    jmp !x write            [7]     ; a write: after 35 ns, so its data is valid when
+                                    ; `write` samples it (also when not taken: the armed
+                                    ; loop is 35 ns slower to see a strobe)
+    jmp armed
+rearm:
+    pull block                      ; the answer for the old address: not needed
+    jmp idle
+
+; Drive build, `iordy = off` with `early_answers = on`: ide_bus_early for a
+; host that never uses IORDY and whose address lines aren't valid during the
+; strobe. An Amiga 1200's Gayle shows DA2-0 and the chip selects 110-200 ns
+; before each strobe, then changes them as the strobe starts (2026-10-31: read
+; reports 50 ns into the strobe showed other registers or none, and reads
+; whose address changed just before DIOR# fell were missed altogether).
+;
+; As ide_bus_early, it asks core 1 for the value at the chip select (bits
+; 21-31 zero mark the request) and reports each read and write afterwards,
+; and core 1 takes their address from the request (earlyAddress). Unlike it:
+; - IORDY is never touched (no side-set; the pin stays an SIO input);
+; - once armed, a strobe belongs to the armed address whatever the lines show;
+; - an address that changes with no strobe yet is given 60 ns: a strobe
+;   starting meanwhile is the armed address's, otherwise it was a real change
+;   and the program asks again. 60 ns is under Gayle's shortest chip select
+;   to strobe (110 ns), but a host whose t1 is shorter (PIO modes 3 and 4)
+;   could have its next access taken for the last: use it only for hosts
+;   like the Amiga's.
+;
+; Pin mapping as ide_bus_early (IN_BASE GPIO4 = DD0, OUT_BASE DD0, 16 pins,
+; JMP_PIN DIOR#); autopush at 32.
+
+.program ide_bus_noiordy
+
+public write:
+    in pins, 32                     ; while DIOW# is still low (not_read waited 35 ns)
+    pull block                      ; this address's answer: not needed
+    wait 1 gpio 27                  ; DIOW# rises; then idle
+.wrap_target
+public idle:
+    mov osr, ~pins                  ; sample, inverted (asserted = 1)
+    out null, 19                    ; drop DD0-15, DA0-2
+    out x, 2                        ; x = CS0#/CS1# asserted
+    jmp !x idle                     ; nothing selected
+public arm:
+    in pins, 21                     ; ask core 1 for this address's value: bits
+    in null, 11                     ; 21-31 zero mark a request; autopush
+    mov osr, pins
+    out null, 16
+    out y, 5                        ; Y = DA2-0, CS0#, CS1#: the armed address
+public not_read:
+    mov osr, pins
+    out null, 23                    ; to DIOW#
+    out x, 1
+    jmp !x write            [7]     ; a write (35 ns on, so its data has settled)
+    mov osr, pins
+    out null, 16
+    out x, 5
+    jmp x!=y moved                  ; the address changed with no strobe yet
+public watch:
+    jmp pin not_read                ; DIOR# high: keep watching
+public read:
+    pull block                      ; the armed address's answer
+    out pins, 16                    ; onto DD0-15 (still inputs)
+    out pindirs, 16         [7]     ; drive them (bits 16-31: all, or none), and settle
+    in pins, 32                     ; the read, for its side effects; autopush
+    wait 1 jmppin                   ; hold the data until DIOR# rises
+    mov pindirs, null       [7]     ; release DD0-15
+.wrap
+moved:
+    nop                     [11]    ; 60 ns: is a strobe starting?
+    jmp pin rearm                   ; no: a real change
+    jmp read                        ; yes: the armed address's read
+rearm:
+    pull block                      ; the old address's answer: not needed
+    jmp arm                         ; ask about the address there now
