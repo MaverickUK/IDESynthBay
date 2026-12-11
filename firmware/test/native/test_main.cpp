@@ -450,6 +450,7 @@ TEST(test_ram_overlay) {
 
 void runAtaDeviceTests();
 void runShortTestTests();
+void runPsramTestTests();
 void runActivityTests();
 void runActivityLinkTests();
 void runDriveConfigTests();
@@ -495,6 +496,7 @@ int main() {
     RUN(test_ram_overlay);
     runAtaDeviceTests();
     runShortTestTests();
+    runPsramTestTests();
     runActivityTests();
     runActivityLinkTests();
     runDriveConfigTests();

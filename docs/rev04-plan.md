@@ -18,7 +18,7 @@ The first board arrived on 11 Dec and runs branch `rev04-firmware` (0.35.3-dev.1
 | 4. Series resistors (0 Ω fitted) | none needed | not yet looked at with a scope |
 | 2. The 44-pin header, 8. Molex and 44-pin power | none needed | not yet |
 | 9. IORDY's backup pull-up (R53) | none needed | not yet |
-| 7. PSRAM (GPIO 47) | **none yet** | |
+| 7. PSRAM (GPIO 47) | set-up and pattern test (branch `psram`) | `psram=8192K`; the pattern test clean over all 8 MB |
 | 6. CD audio (GPIO 44-45) | **none yet** | |
 
 Through the JMicron on the Mac: slices 3-4 passed, multiword DMA's speeds as rev 0.3's (6.44 MB/s reads, 837 IOPS, 13.56 MB/s writes), and an hour's card soak over SDIO in high-speed mode: 0 wrong in 7.74 GB written and 11.67 GB read (CHANGELOG, 0.35.3-dev.1).

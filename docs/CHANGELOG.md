@@ -4,6 +4,21 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.35.3-psram.1] - 2026-12-11 (branch `psram`, from `rev04-firmware`)
+
+The first step of [docs/rev04-plan.md](rev04-plan.md) item 3: rev 0.4's PSRAM set up and proven with a pattern test. Nothing lives in it yet.
+
+### Added
+- **`psram.*`** (core 0): on rev 0.4 only (`board::rev04()`; GPIO 47 left alone elsewhere), at start-up, GPIO 47 becomes the QSPI's second chip select, the chip's ID is read and, if it answers, the interface gets its timing (100 MHz at the 200 MHz clock) and commands and the chip becomes writable. The interface's direct mode stops all reads from flash, so core 1 is paused (`rp2040.idleOtherCore()`) and interrupts are off for those few microseconds, and the two functions that run then are in RAM. Adapted from Arduino-Pico's own set-up (SparkFun's, MIT), which runs only when built with `RP2350_PSRAM_CS`, before the firmware could tell the boards apart. `s`: `psram=8192K|none|off psram_test= psram_passes= psram_errors=`.
+- **Console `Q`:** the PSRAM pattern test on or off. It times 1 MB written and read, then writes and checks every word, pass after pass, 4 KB a millisecond from `housekeeping()` so the drive is served between; a word's value is unique to it and changes every pass, inverted every other pass (`psram_test.h`, host-tested against a stuck data bit, a dead address line and lost writes). `PSRAM pass N ok|WRONG` each pass, `PSRAMERR` for up to 8 wrong words a pass.
+
+### Changed
+- `.bss` starts 256 bytes later (8 bank periods): the two set-up functions in RAM. Core 1's code and core 0's RAM block are where they were (`check_core1_layout.py`); speeds to be compared on the rig before the layout is recorded.
+
+### Tested
+- Native tests 20,089 checks, 0 failures; all three builds; `check_core1_ram.py` passes.
+- **The first rev 0.4 board, 11 Dec:** `psram=8192K` (`kgd=5d eid=53`). 1 MB one word at a time: writes 31.4 MB/s, reads 28.2 uncached and 33.2 cached, read back right. The pattern test: 6 passes over all 8 MB, 4.1 s each, 0 wrong.
+
 ## [0.35.3-dev.1] - 2026-12-11 (branch `rev04-firmware`)
 
 Firmware for PCB rev 0.4's new lines, written on 18 Nov in the HDD Synth Pro repository before the boards arrived (its 0.35.1-dev.1) and brought onto 0.35.2 here ([docs/pcb-rev04.md](pcb-rev04.md#firmware-for-rev-04)); the first day with the board: [docs/pcb-bringup-rev04.md](pcb-bringup-rev04.md). The version is a placeholder, chosen when it merges.

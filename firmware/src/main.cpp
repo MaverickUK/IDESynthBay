@@ -22,6 +22,7 @@
 #include <cstdlib>
 
 #include "board.h"
+#include "psram.h"
 #include "bus_sample.h"
 #include "config.h"
 #include "core1_ram.h"
@@ -1355,6 +1356,7 @@ void setup() {
     peripheralClockFromSystem();  // before SPI and the UART work out their dividers
     Serial.begin(115200);
     board::begin();  // which board: rev 0.4's lines are touched only on rev 0.4
+    psram::begin();  // rev 0.4's PSRAM: GPIO 47 left alone on other boards
     // The PCB's card detect, readable for `p` (not used yet): an input with no
     // internal pulls (erratum E9; the PCB pulls it up).
     gpio_init(cfg::PIN_SD_CD);
@@ -1426,6 +1428,7 @@ __attribute__((noinline)) static void housekeeping(uint32_t now_us) {
 #else
     (void)now_us;
 #endif
+    psram::service();  // a chunk of the PSRAM test, when `Q` has it running
     handleConsole();
 }
 
