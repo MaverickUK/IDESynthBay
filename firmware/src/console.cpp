@@ -467,7 +467,8 @@ static void printStats() {
     const media_watch::Watch& card = sd_card::media();
     Serial.printf(" card=%s card_lost=%lu card_back=%lu card_restarts=%lu", media_watch::stateName(card.state()),
                   (unsigned long)card.losses(), (unsigned long)card.returns(), (unsigned long)sd_card::restarts());
-    Serial.printf(" board=%s card_power_cycles=%lu", board::name(), (unsigned long)sd_card::powerCycles());
+    Serial.printf(" board=%s card_power_cycles=%lu card_off_ms=%u", board::name(), (unsigned long)sd_card::powerCycles(),
+                  board::CARD_OFF_MS);
     psram::printStats();
     Serial.printf(" bus_trace=%d seq=%lu rand=%lu activity=%s",
                   (int)g_trace_bus.load(), (unsigned long)g_activity.sequentialCommands(),

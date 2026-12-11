@@ -18,6 +18,13 @@ The first step of [docs/rev04-plan.md](rev04-plan.md) item 3: rev 0.4's PSRAM se
 ### Tested
 - Native tests 20,089 checks, 0 failures; all three builds; `check_core1_ram.py` passes.
 - **The first rev 0.4 board, 11 Dec:** `psram=8192K` (`kgd=5d eid=53`). 1 MB one word at a time: writes 31.4 MB/s, reads 28.2 uncached and 33.2 cached, read back right. The pattern test: 6 passes over all 8 MB, 4.1 s each, 0 wrong.
+- **The PSRAM for an hour beside a card soak** (the plan's test for this step): 870 passes, about 7 GB written and checked, **0 wrong**; the card soak beside it (`HDDBENCH.IMG` through the JMicron on the Mac, seed 1077978832, 60 minutes) passed, 0 wrong in 6.74 GB written and 10.12 GB read, no card lost or restarted. It ran 12-13% slower than the same soak without the test (writes 1.85 MB/s against 2.1, reads 2.8 against 3.2, a full read-back 7.4 s against 6.1): a 10-minute soak on the same seed with the test stopped read 3.15-3.20 MB/s and wrote 2.07-2.34 again. The test's 4 KB a millisecond at about 30 MB/s takes about 13% of core 0, which serves the card: a cost of the test loop, not of the PSRAM being there.
+
+### Added (overnight, 11-12 Dec)
+- `HDDPRO_CARD_OFF_MS` sets `board::CARD_OFF_MS` at build time (250 by default); `s` shows `card_off_ms`.
+
+### Tested (overnight)
+- **How long the card's power must be off** ([pcb-bringup-rev04.md](pcb-bringup-rev04.md) step 3, without a scope): `bb48_drive` flashed to leave the card in SPI mode (`card_bus=spi`, serving `HDDBENCH.IMG`), then `pcb_drive` built with a shorter off time. **250 ms: 3 of 3 woke the card** (SDIO, `card_power_cycles=1`); **100 ms: 2 of 2; 50 ms: 2 of 2.** 20 ms and less not run: the flashing got unreliable (twice the second 50 ms round failed: the bootloader's drive wasn't mounted by macOS, the hub's USB 2 half dropped out for about a minute with the board and the adapter behind it, and `picotool` loaded a build and then hung), and no one was there to replug. `CARD_OFF_MS` stays 250: it costs only a boot with a stuck card; 100 would keep twice 50's margin. Below 50 needs a scope on the rail.
 
 ## [0.35.3-dev.1] - 2026-12-11 (branch `rev04-firmware`)
 

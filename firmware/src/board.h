@@ -27,7 +27,12 @@ const char* name();
 // through them. Blocks core 0 for about CARD_OFF_MS + CARD_ON_MS. False (and
 // nothing done) on other boards.
 bool cycleCardPower();
-constexpr unsigned CARD_OFF_MS = 250;  // the rail has only the card to drain it (1.1 uF): see board.cpp
+// How long the card's power stays off. HDDPRO_CARD_OFF_MS overrides it for a
+// build that measures the shortest that still wakes a stuck card.
+#ifndef HDDPRO_CARD_OFF_MS
+#define HDDPRO_CARD_OFF_MS 250
+#endif
+constexpr unsigned CARD_OFF_MS = HDDPRO_CARD_OFF_MS;  // the rail has only the card to drain it (1.1 uF): see board.cpp
 constexpr unsigned CARD_ON_MS = 20;    // the rail's ramp, then the card's own start (SD spec: 1 ms + 74 clocks)
 
 // Rev 0.4: DASP#, the case's disk light, lit (pulled low) or let go. Open

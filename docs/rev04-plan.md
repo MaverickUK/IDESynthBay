@@ -18,7 +18,7 @@ The first board arrived on 11 Dec and runs branch `rev04-firmware` (0.35.3-dev.1
 | 4. Series resistors (0 Ω fitted) | none needed | not yet looked at with a scope |
 | 2. The 44-pin header, 8. Molex and 44-pin power | none needed | not yet |
 | 9. IORDY's backup pull-up (R53) | none needed | not yet |
-| 7. PSRAM (GPIO 47) | set-up and pattern test (branch `psram`) | `psram=8192K`; the pattern test clean over all 8 MB |
+| 7. PSRAM (GPIO 47) | set-up and pattern test (branch `psram`) | `psram=8192K`; the pattern test clean for an hour (870 passes) beside a card soak |
 | 6. CD audio (GPIO 44-45) | **none yet** | |
 
 Through the JMicron on the Mac: slices 3-4 passed, multiword DMA's speeds as rev 0.3's (6.44 MB/s reads, 837 IOPS, 13.56 MB/s writes), and an hour's card soak over SDIO in high-speed mode: 0 wrong in 7.74 GB written and 11.67 GB read (CHANGELOG, 0.35.3-dev.1).
@@ -26,7 +26,7 @@ Through the JMicron on the Mac: slices 3-4 passed, multiword DMA's speeds as rev
 ## 1. Finish the bench tests (no firmware)
 
 From [pcb-bringup-rev04.md](pcb-bringup-rev04.md), what's left that needs only the bench:
-- **The card's rail** with a meter or scope (step 3): 3.3 V with a card in; it falls during a power cycle; **near 0 V, not 1-2 V, while off** (else something feeds the card through its lines); how long it takes to fall below 0.5 V, to set `board::CARD_OFF_MS` (250 ms, a guess). To make a power cycle on demand: a card put in after a boot with none runs over SPI; then `!`.
+- **The card's rail** with a meter or scope (step 3): 3.3 V with a card in; it falls during a power cycle; **near 0 V, not 1-2 V, while off** (else something feeds the card through its lines); how long it takes to fall below 0.5 V, to set `board::CARD_OFF_MS` (250 ms; 11-12 Dec: 50 ms still woke a stuck card, 2 of 2, so 250 has a five-fold margin at least). To make a power cycle on demand: a card put in after a boot with none runs over SPI; then `!`.
 - **GPIO 2, 32, 33 and 42** for shorts to their neighbours with the meter (the solder-bridge test doesn't cover them).
 - **R53:** header pin 27 reads 3.3 V with the cable out. Then **the second NS1081** (serial `0123456789ABCDE`), which never detected rev 0.3: if it detects rev 0.4, R53 was the fix (note it in [pcb-rev04.md](pcb-rev04.md), item 9).
 - **The drive's tests not yet run:** slices 1-2 (from the Windows rig: they can't re-detect on the Mac), slice 5 and `-m card`, and `-m speed` in PIO on early answers and the data lane against rev 0.3's figures in [speed-log.md](speed-log.md).
