@@ -146,6 +146,8 @@ Branch `rev04-firmware` (0.35.3-dev.1, written before the boards arrived; built,
 
 The first day with the board: [pcb-bringup-rev04.md](pcb-bringup-rev04.md).
 
+The board arrived on 11 Dec 2026. What's tested, and the plan for the rest: [rev04-plan.md](rev04-plan.md).
+
 ## The design files (8 Nov, started)
 
 Rev 0.4 is generated as rev 0.3 was: `hardware/tools/gen_schematic.py` writes the schematic, `layout_pcb.py` places the parts, `autoroute.py` routes them with Freerouting, and `check_netlist.py` checks the result against `src/config.h`. Progress and what's left: [hardware/README.md](../hardware/README.md).
