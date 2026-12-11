@@ -21,7 +21,7 @@ The first board arrived on 11 Dec and runs branch `rev04-firmware` (0.35.3-dev.1
 | 7. PSRAM (GPIO 47) | **none yet** | |
 | 6. CD audio (GPIO 44-45) | **none yet** | |
 
-Through the JMicron on the Mac: slices 3-4 passed, multiword DMA's speeds as rev 0.3's (6.44 MB/s reads, 837 IOPS, 13.56 MB/s writes), and an hour's card soak over SDIO in high-speed mode (CHANGELOG, 0.35.3-dev.1).
+Through the JMicron on the Mac: slices 3-4 passed, multiword DMA's speeds as rev 0.3's (6.44 MB/s reads, 837 IOPS, 13.56 MB/s writes), and an hour's card soak over SDIO in high-speed mode: 0 wrong in 7.74 GB written and 11.67 GB read (CHANGELOG, 0.35.3-dev.1).
 
 ## 1. Finish the bench tests (no firmware)
 

@@ -47,7 +47,7 @@ You'll need what rev 0.3 needed (a multimeter with a continuity beeper, USB-C, t
 ## 6. The drive's tests
 
 - [ ] Rev 0.3's steps 5-7 (slices 1-5, `-m speed`, multiword DMA, the SD image and SDIO), and `-m card` with the card pulled and put back. Speeds as rev 0.3's within a few percent: the 0 Ω series resistors change nothing yet. *11 Dec, the Mac: slices 3-4 passed; `-m speed` in multiword DMA 6.44 MB/s reads, 837 IOPS, 13.56 writes (rev 0.3: 6.80, 806, 13.25). Still to do: slices 1-2 (from Windows), slice 5, `-m card`, and PIO speeds.*
-- [ ] **A card soak**, an hour at least (`-m cardsoak` on `HDDBENCH.IMG`, `J`): 0 wrong, `card_power_cycles` as at the start. *11 Dec: running (seed 1077978832); at 35 min 0 wrong, a full read-back right, writes 2.1 MB/s, reads 3.2.*
+- [x] **A card soak**, an hour at least (`-m cardsoak` on `HDDBENCH.IMG`, `J`): 0 wrong, `card_power_cycles` as at the start. *11 Dec, the Mac: passed, 60 minutes, 0 wrong in 7.74 GB written and 11.67 GB read; no card lost, restarted or power-cycled; writes 2.1 MB/s, reads 3.2.*
 
 ## 7. IOCS16# and the ICL 386
 
