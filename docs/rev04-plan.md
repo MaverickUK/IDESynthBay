@@ -55,7 +55,7 @@ The only test that needs the ICL 386, and the reason rev 0.4 wires IOCS16#.
 - **Done when:** the pattern passes on the board, repeated over an hour, with the card soak running beside it (both share the bus clock's time on core 0's side, not the QSPI pins: the card is on SDIO).
 
 **Then the uses**, each a branch, each measured:
-- **A read cache for the card** (core 0): the card gives about 3 MB/s under the soak's mix, DMA from RAM 6-7 MB/s. Read-ahead into PSRAM, then serve from it.
+- ~~**A read cache for the card**~~: measured on 12 Dec, it would gain little. The card reads 17.2 MB/s a sector at a time in high-speed mode, faster than any host path even from RAM (DMA through the JMicron 6.45 MB/s; the Evesham's data lane 4.24). See [performance.md](performance.md), item 5. **Write-back** is the use that pays (the card writes at most 8.9 MB/s and stalls up to 107 ms), after the power-loss decision below.
 - **Buffers for two drives and the CD-ROM**, and the folder disk's tables, out of the 520 KB of RAM.
 - **Write-back caching** only after a decision on power loss ([pcb-bom.md](pcb-bom.md), open question 6): a PC switched off with writes still in PSRAM loses them.
 

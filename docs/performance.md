@@ -90,6 +90,8 @@ PIO on a real PC runs at well under half of what its mode allows, and the card i
 
 **Why.** Repeated reads: the FAT and directories, which DOS reads again and again. It doesn't help sequential speed.
 
+**Measured first (12 Dec 2026, rev 0.4, `HDDBENCH.IMG`, console `G`): a read cache would gain little.** In high-speed mode the card reads 17.2 MB/s a sector at a time and 17.6 in runs of 8: its command overhead hardly counts any more, and a sector costs it about 30 µs. Every host path is far slower even from RAM (multiword DMA through the JMicron from the test disk 6.45 MB/s, with 1.1 ms per random 4 KB command; the Evesham's data lane 4.24, early answers 2.29), so serving reads from RAM, or from the PSRAM, can't speed them much, and item 4's runs of sectors gain little for reads either. Writes are where the card is slower than the bus (8.9 MB/s at best against 13.5 by DMA into RAM) and where it stalls (single WRITE DMAs of 24 sectors took 32 and 107 ms on 11 Dec, against about 3 ms usually): a write-back cache in the PSRAM is the use that pays, once power loss is decided ([pcb-bom.md](pcb-bom.md), open question 6).
+
 **What needs doing.** A small cache of sectors by LBA on core 0, in the RAM item 4 frees; writes update it. On rev 0.4 the PSRAM holds a large one, with write-back.
 
 ### 6. PIO writes
