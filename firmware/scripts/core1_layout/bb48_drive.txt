@@ -79,7 +79,7 @@ block 20000110-20003400 (13040 bytes)
 20002e0e   118 postFetch(ata::Device&, unsigned long&) [clone .constprop.0]
 20002e84  1108 runDrive(ata::Device&, bool) [clone .constprop.0]
 200032d8   296 loop1
-core0 block 20003400-200049a4 (5540 bytes)
+core0 block 20003400-20004b0c (5900 bytes)
 20003400    28 bus_observer::endsData(unsigned long)
 2000341c   192 bus_observer::look(unsigned long&)
 200034dc   648 bus_observer::poll(arduino::Print&, bool, bool, void (*)())
@@ -104,4 +104,9 @@ core0 block 20003400-200049a4 (5540 bytes)
 200044a8    56 seek_timing::Scheduler::flushIdle(unsigned long long, seek_timing::Release&)
 200044e0   188 seek_timing::Scheduler::flushAll(unsigned long long, seek_timing::Release*)
 2000459c  1032 seek_timing::Scheduler::onSector(unsigned long long, unsigned long, unsigned long, bool, unsigned long)
-bss 2000d0a0
+200049a4    28 write_back_drive::WordStore::put(unsigned long, unsigned short const*)
+200049c0    26 write_back_drive::WordStore::get(unsigned long, unsigned short*)
+200049da    54 write_back::Disk::find(unsigned long) const
+20004a10    62 write_back::Disk::read(unsigned long, unsigned short*)
+20004a4e   190 write_back::Disk::write(unsigned long, unsigned short const*)
+bss 2000d300

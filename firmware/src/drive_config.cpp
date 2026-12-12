@@ -175,6 +175,8 @@ void defaults(Config& out) {
     out.dma = DEFAULT_DMA;
     out.dma_auto = DEFAULT_DMA_AUTO;
     out.write_behind = DEFAULT_WRITE_BEHIND;
+    out.write_back = DEFAULT_WRITE_BACK;
+    out.write_back_psram = DEFAULT_WRITE_BACK_PSRAM;
     out.read_ahead = DEFAULT_READ_AHEAD;
     out.activity_link = DEFAULT_ACTIVITY_LINK;
     out.isa = DEFAULT_ISA;
@@ -197,6 +199,8 @@ struct Switch {
 const Switch SWITCHES[] = {
     {"dma", &Config::dma},
     {"write_behind", &Config::write_behind},
+    {"write_back", &Config::write_back},
+    {"write_back_psram", &Config::write_back_psram},
     {"read_ahead", &Config::read_ahead},
     {"activity_link", &Config::activity_link},
     {"isa", &Config::isa},
@@ -521,6 +525,7 @@ const char* defaultFile() {
            "# faster writes to the card; a power cut mid-store loses that sector.\r\n"
            "write_behind = on\r\n"
            "\r\n"
+
            "# Fetch the next sector while the host reads this one.\r\n"
            "read_ahead = on\r\n"
            "\r\n"

@@ -11,6 +11,9 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "board.h"
+#include "psram.h"
+#include "write_back_drive.h"
 #include "bus_sample.h"
 #include "config.h"
 #include "core1_ram.h"
@@ -346,6 +349,10 @@ static void printPins() {
     Serial.printf("PINS DMARQ=%d DMACK#=%d SD_CD=%d BUS_EN#=%d\n", (int)gpio_get(cfg::PIN_DMARQ),
                   (int)gpio_get(cfg::PIN_DMACK_N), (int)gpio_get(cfg::PIN_SD_CD), (int)gpio_get(cfg::PIN_BUS_EN_N));
 #endif
+    // PCB rev 0.4's lines (board.h): CSEL low means the cable says device 0.
+    if (board::rev04())
+        Serial.printf("PINS DASP#=%d PDIAG#=%d CSEL=%d SD_PWR#=%d\n", board::daspLevel(), board::pdiagLevel(),
+                      board::cselLevel(), (int)gpio_get(cfg::PIN_SD_PWR_N));
 }
 
 static void printStats() {
@@ -461,6 +468,10 @@ static void printStats() {
     const media_watch::Watch& card = sd_card::media();
     Serial.printf(" card=%s card_lost=%lu card_back=%lu card_restarts=%lu", media_watch::stateName(card.state()),
                   (unsigned long)card.losses(), (unsigned long)card.returns(), (unsigned long)sd_card::restarts());
+    Serial.printf(" board=%s card_power_cycles=%lu card_off_ms=%u", board::name(), (unsigned long)sd_card::powerCycles(),
+                  board::CARD_OFF_MS);
+    psram::printStats();
+    write_back_drive::printStats();
     Serial.printf(" bus_trace=%d seq=%lu rand=%lu activity=%s",
                   (int)g_trace_bus.load(), (unsigned long)g_activity.sequentialCommands(),
                   (unsigned long)g_activity.randomCommands(), activity::stateName(g_activity.state()));
@@ -546,6 +557,7 @@ static void runShortTest() {
 // for the reset rather than returning, so nothing feeds the watchdog meanwhile
 // (with RIG_WATCHDOG_MS, loop() would put the restart off for good).
 void restart() {
+    write_back_drive::flushNow();  // write_back = on: the cached writes onto the card first
     watchdog_reboot(0, 0, 10);
     for (;;) tight_loop_contents();
 }
@@ -630,7 +642,7 @@ void handleConsole() {
                                "L activity link, U link loopback test, V drive gone/back, W write-behind, O observer full/spot checks, "
                                "H seek timing on/off, P then e/l/i/0 bus program (restarts), "
                                "M then a disc and Enter: the CD-ROM's disc (device0 or device1 = cdrom), "
-                               "x short test (cable unplugged), "
+                               "x short test (cable unplugged), Q PSRAM test on/off (rev 0.4), "
                                "b reboot to bootloader");
 #endif
                 break;
@@ -638,6 +650,7 @@ void handleConsole() {
             case 'm':  // a timestamp, so tests can line phases up with the trace
                 Serial.printf("MARK %lu\n", (unsigned long)time_us_32());
                 break;
+            case 'Q': psram::toggleTest(); break;  // rev 0.4's PSRAM: the pattern test
             case 'x':
                 Serial.println("# SHORT TEST drives the bus pins. UNPLUG THE IDE CABLE from the BB48 first,");
                 Serial.println("# then type Y (capital) within 10 s to run it. Anything else cancels.");
@@ -730,6 +743,7 @@ void handleConsole() {
                 printConfig();
                 break;
             case 'G':  // the card's read speed on the served image
+                write_back_drive::flushNow();  // it writes HDDBENCH.IMG past the cache
                 sd_card::benchReads(Serial);
                 break;
             case 'C':  // create HDDSYNTH.INI with the defaults, if it isn't there
@@ -778,6 +792,7 @@ void handleConsole() {
 #endif
             case 'b':
                 Serial.println("# rebooting to bootloader");
+                write_back_drive::flushNow();
                 Serial.flush();
                 delay(50);
                 rp2040.rebootToBootloader();

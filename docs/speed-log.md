@@ -270,6 +270,34 @@ The JMicron on the Mac, the PCB, the generated disk, the data lane, `-m speed`, 
 - The heap fix adds a few hundred bytes of flash code (`_sbrk`, `heapFree`) and nothing on any per-sector path, yet reads were 20% slower: core 0's loop in flash, as on the branch. With the loop in RAM the same as the branch's dev.5. Early answers not re-measured on 0.35.1 (dev.5, the same change: within 0.3% of 0.35.0).
 - RAM: 8.5 KB of heap on `pcb_drive` (11.6 on 0.35.0); not one object below the USB buffers changed bank; core 1's block byte-identical.
 
+## 0.35.3-psram.1: `.bss` 256 bytes on (12 Dec 2026)
+
+Rev 0.4's PSRAM set-up puts two functions in RAM (`.data`), so `.bss` starts 256 bytes later (8 bank periods); core 1's code and core 0's RAM block are where they were. Measured on rev 0.4 through the JMicron on the Mac, the test disk (`T`), multiword DMA 2 (the card's `dma = on`), `-m speed` repeated, A then B:
+
+| | 0.35.3-psram.1 (A) | 0.35.3-dev.1, `rev04-firmware` (B) |
+|---|---|---|
+| Sequential read | 6.45, 6.46, 6.46 MB/s | 6.44, 6.44, 6.44 |
+| Random 4 KB read | 834, 840, 837 IOPS | 832, 828, 837 |
+| Sequential write | 13.52, 13.51, 13.53 MB/s | 13.56, 13.49, 13.53 |
+| Worst read | 1,330 ns (Alternate Status) | 1,310-1,320 |
+
+- Within 0.3%: the layout is recorded (`check_core1_layout.py --update`, both drive builds). The closing A round was left out, the two agreeing this closely (it would have cost a third replug).
+- **The first run after every replug is fast**, in both builds: 7.84 and 7.80 MB/s reads, 947 and 943 IOPS, with 8.0 ms in the drive per 64 KB read against 9.8 after. A property of the rig (the adapter or macOS fresh from a replug), not of the firmware: leave it out of comparisons, or always count the first run apart.
+- Not measured: PIO, where core 1's margins are thinnest; the card's settings were left as the owner's.
+
+## 0.35.3-wb.3: core 0's block 360 bytes longer, `.bss` 352 bytes on (12 Dec 2026)
+
+The write-back cache ([write-back.md](write-back.md)) adds its read, write, lookup and PSRAM copy to core 0's RAM block (5,540 -> 5,900 bytes), so `.bss` starts 352 bytes later (11 bank periods); core 1's code is where it was. Measured as for psram.1 above (rev 0.4, the JMicron on the Mac, the test disk, multiword DMA 2, `-m speed`; the cache doesn't apply to the test disk), against psram.1's runs:
+
+| | 0.35.3-wb.3 | 0.35.3-psram.1 |
+|---|---|---|
+| Sequential read | 6.45, 6.46 MB/s | 6.45, 6.46, 6.46 |
+| Random 4 KB read | 858, 875 IOPS | 834, 840, 837 |
+| Sequential write | 13.44, 13.50 MB/s | 13.52, 13.51, 13.53 |
+
+- Reads the same, writes within 0.6%: the layout is recorded for both drive builds. The first run after the replug (7.86 MB/s, 926 IOPS) is left out, as above.
+- With the cache on, `HDDBENCH.IMG`: see [write-back.md](write-back.md) (long copies 8.0 MB/s as without it, 2 MB bursts 13.6).
+
 ## Ceilings on this adapter
 
 A 64 KB sequential read, if our part took no longer than each mode's cycle time allows, with the adapter's 10.7 ms per command and ~70 µs per sector unchanged:

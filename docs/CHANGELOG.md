@@ -4,8 +4,101 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.1] - 2026-12-12 (`main`)
+
+PCB rev 0.4's firmware merged into `main` from branch `ram-cache`, which holds `rev04-firmware`, `psram` and `psram-cache` (their entries follow): the board's new lines (`board.*`: DASP#, the card's power switch, PDIAG#, CSEL), the PSRAM and its pattern test (`Q`), and the write-back cache (`write_back`, off by default; [write-back.md](write-back.md)). The platform and Arduino-Pico pins were already on `main`. The version is 0.37.0-dev.1 until a release.
+
+## [0.35.3-wb.5] - 2026-12-12 (branch `ram-cache`, from `psram-cache`)
+
+Is the PSRAM worth fitting for a write cache? A cache in the RP2350's own RAM measured the same, so not on today's evidence ([docs/write-back.md](write-back.md), *Summary*).
+
+### Added
+- **The write-back cache in RAM** (wb.4), on any board: `write_back = on` now takes as many sectors as the heap can spare, up to 512 (256 KB), keeping 32 KB free. That's 416 sectors (208 KB) with an image served and no folder as device 1. `write_back_psram = on` puts it in rev 0.4's PSRAM (2 MB) as before. The cache now takes its RAM after device 1 is chosen, so a folder's list gets its share first. `s`: `wb_where`, `wb_slots`.
+
 ### Changed
-- **The platform and Arduino-Pico pinned** in `platformio.ini` (platform `5d4561a`, Arduino-Pico `fd65f6d4`), as the rig has measured them: unpinned, CI fetched a newer Arduino-Pico (`5ff4b2e`) whose `.data` is 32 bytes larger, and `check_core1_layout.py` failed on `pcb_drive` (branches `rev04-firmware` and `psram`, 11-12 Dec; `main` would have on its next fresh run). The firmware built here is unchanged.
+- **The cache drains after 3 ms with no reads or writes, not 50** (wb.5). A host writing at a steady pace (64 KB every 22 ms) never left 50 ms, so the cache filled once and then every write went to the card.
+- Console `E` takes keys of up to 23 characters, not 15: `write_back_psram` is 16.
+
+### Tested
+Measured on rev 0.4, `HDDBENCH.IMG`, multiword DMA through the JMicron, unique data read back and checked:
+
+| | Cache off | RAM, 208 KB | PSRAM, 2 MB |
+|---|---|---|---|
+| 192 KB bursts | 8.61 MB/s | 13.50 | 13.11 |
+| 64 KB writes at 3 MB/s, median | 7.5 ms | 4.9 | 4.9 |
+| Writes over 20 ms (of 384) | 8 | 6 | 5 |
+| Worst write | 72.5 ms | 42.0 | 46.6 |
+| 28 MB copy | 8.14 MB/s | 8.06 | 8.32 |
+
+- The slow writes left are card stalls during a drain: the SDIO driver waits for each write on core 0. Writes that don't block are what would let a cache, and the PSRAM's size, hide them.
+- Native tests 23,309 checks, 0 failures; all three builds; the layout unchanged (only the store's name, same addresses and sizes, recorded).
+
+## [0.35.3-wb.3] - 2026-12-12 (branch `psram-cache`)
+
+### Changed
+- **A write that finds the cache full goes straight to the card** (wb.2), and while the host streams past a full cache, the cache drains only once the host is quiet, not by age (wb.3). Measured on `HDDBENCH.IMG` by DMA, unique data read back and checked ([write-back.md](write-back.md#measured-12-dec-2026-rev-04-hddbenchimg-multiword-dma-through-the-jmicron-on-the-mac)):
+  - 48 MB sustained: wb.1 4.37 MB/s, wb.2 6.31-6.40, **wb.3 8.01-8.09**, against 7.90-8.06 with the cache off.
+  - 2 MB bursts: 13.6-13.9 MB/s, against 7.7 off.
+  - Reads unchanged (11.1-11.2).
+- `s`: `wb_full_waits` is gone; `wb_through` counts the writes sent straight to the card.
+- The layout recorded for both drive builds: core 0's RAM block is 360 bytes longer, `.bss` 352 bytes on, core 1's code unmoved. On the test disk by DMA: reads 6.45-6.46 MB/s as psram.1's, 858-875 IOPS (834-840), writes 13.44-13.50 (13.51-13.53) ([speed-log.md](speed-log.md)).
+
+## [0.35.3-wb.1] - 2026-12-12 (branch `psram-cache`, from `psram`)
+
+[docs/rev04-plan.md](rev04-plan.md) item 3: a write-back cache in rev 0.4's PSRAM ([docs/write-back.md](write-back.md)). Off by default until power loss is decided ([pcb-bom.md](pcb-bom.md), open question 6) and it has been soaked.
+
+### Added
+- **`write_back = on`** (`HDDSYNTH.INI`, default off): device 0's image (or `HDDBENCH.IMG`) behind `write_back::Disk` (`write_back.h`, pure C++). A written sector goes into the PSRAM (2 MB, 4,096 slots, uncached) and is acknowledged at once. Reads look in the cache first. `housekeeping()` drains it oldest first, in runs of up to 32 consecutive sectors written to the card in one go, when the host has been quiet for 50 ms or when the oldest write is 1 s old; a full cache made the write wait for the oldest run (changed in wb.2). FLUSH CACHE (and so every write with the host's write cache off) empties it, and so do the firmware's own restarts (`WRITEBACK flushed ...`). A run the card refuses stays cached and is retried every 500 ms (`WRITEBACK card refused ...`). It takes about 64 KB of heap, only when on. `S`: `CONFIG write_back: ...`; `s`: `write_back=` and `wb_*` counters.
+- `BlockSource::writeRun()`: several consecutive sectors in one write; `ImageDisk` makes it one `writeAt`.
+- `psram::uncached()` and `psram::reserve()`: with the cache on, `Q` refuses to run (the pattern test would overwrite it).
+
+### Changed
+- Core 0's RAM block is 376 bytes longer at its end (the cache's read, write and lookup, and the PSRAM copy), so `.bss` starts 352 bytes later; core 1's code hasn't moved. The layout isn't recorded yet: benchmark first (done in wb.3).
+
+### Tested
+- Native tests 21,299 checks, 0 failures (12 new write-back tests, including a randomised run against a map); all three builds; `check_core1_ram.py` passes.
+
+## [0.35.3-psram.1] - 2026-12-11 (branch `psram`, from `rev04-firmware`)
+
+The first step of [docs/rev04-plan.md](rev04-plan.md) item 3: rev 0.4's PSRAM set up and proven with a pattern test. Nothing lives in it yet.
+
+### Added
+- **`psram.*`** (core 0): on rev 0.4 only (`board::rev04()`; GPIO 47 left alone elsewhere), at start-up, GPIO 47 becomes the QSPI's second chip select, the chip's ID is read and, if it answers, the interface gets its timing (100 MHz at the 200 MHz clock) and commands and the chip becomes writable. The interface's direct mode stops all reads from flash, so core 1 is paused (`rp2040.idleOtherCore()`) and interrupts are off for those few microseconds, and the two functions that run then are in RAM. Adapted from Arduino-Pico's own set-up (SparkFun's, MIT), which runs only when built with `RP2350_PSRAM_CS`, before the firmware could tell the boards apart. `s`: `psram=8192K|none|off psram_test= psram_passes= psram_errors=`.
+- **Console `Q`:** the PSRAM pattern test on or off. It times 1 MB written and read, then writes and checks every word, pass after pass, 4 KB a millisecond from `housekeeping()` so the drive is served between; a word's value is unique to it and changes every pass, inverted every other pass (`psram_test.h`, host-tested against a stuck data bit, a dead address line and lost writes). `PSRAM pass N ok|WRONG` each pass, `PSRAMERR` for up to 8 wrong words a pass.
+
+### Changed
+- `.bss` starts 256 bytes later (8 bank periods): the two set-up functions in RAM. Core 1's code and core 0's RAM block are where they were. Compared on 12 Dec with `rev04-firmware`'s build, the test disk, multiword DMA: reads 6.45-6.46 MB/s against 6.44, 834-840 IOPS against 828-837, writes 13.51-13.53 against 13.49-13.56 ([speed-log.md](speed-log.md)); the layout recorded for both drive builds.
+
+### Tested
+- Native tests 20,089 checks, 0 failures; all three builds; `check_core1_ram.py` passes.
+- **The first rev 0.4 board, 11 Dec:** `psram=8192K` (`kgd=5d eid=53`). 1 MB one word at a time: writes 31.4 MB/s, reads 28.2 uncached and 33.2 cached, read back right. The pattern test: 6 passes over all 8 MB, 4.1 s each, 0 wrong.
+- **The PSRAM for an hour beside a card soak** (the plan's test for this step): 870 passes, about 7 GB written and checked, **0 wrong**; the card soak beside it (`HDDBENCH.IMG` through the JMicron on the Mac, seed 1077978832, 60 minutes) passed, 0 wrong in 6.74 GB written and 10.12 GB read, no card lost or restarted. It ran 12-13% slower than the same soak without the test (writes 1.85 MB/s against 2.1, reads 2.8 against 3.2, a full read-back 7.4 s against 6.1): a 10-minute soak on the same seed with the test stopped read 3.15-3.20 MB/s and wrote 2.07-2.34 again. The test's 4 KB a millisecond at about 30 MB/s takes about 13% of core 0, which serves the card: a cost of the test loop, not of the PSRAM being there.
+
+### Added (overnight, 11-12 Dec)
+- `HDDPRO_CARD_OFF_MS` sets `board::CARD_OFF_MS` at build time (250 by default); `s` shows `card_off_ms`.
+
+### Tested (overnight)
+- **How long the card's power must be off** ([pcb-bringup-rev04.md](pcb-bringup-rev04.md) step 3, without a scope): `bb48_drive` flashed to leave the card in SPI mode (`card_bus=spi`, serving `HDDBENCH.IMG`), then `pcb_drive` built with a shorter off time. **250 ms: 3 of 3 woke the card** (SDIO, `card_power_cycles=1`); **100 ms: 2 of 2; 50 ms: 2 of 2.** 20 ms and less not run: the flashing got unreliable (twice the second 50 ms round failed: the bootloader's drive wasn't mounted by macOS, the hub's USB 2 half dropped out for about a minute with the board and the adapter behind it, and `picotool` loaded a build and then hung), and no one was there to replug. `CARD_OFF_MS` stays 250: it costs only a boot with a stuck card; 100 would keep twice 50's margin. Below 50 needs a scope on the rail.
+
+## [0.35.3-dev.1] - 2026-12-11 (branch `rev04-firmware`)
+
+Firmware for PCB rev 0.4's new lines, written on 18 Nov in the HDD Synth Pro repository before the boards arrived (its 0.35.1-dev.1) and brought onto 0.35.2 here ([docs/pcb-rev04.md](pcb-rev04.md#firmware-for-rev-04)); the first day with the board: [docs/pcb-bringup-rev04.md](pcb-bringup-rev04.md). The version is a placeholder, chosen when it merges.
+
+### Added
+- **`board.*`** (core 0): tells rev 0.4 from rev 0.3 and the BB48 at start-up by SD_PWR# (GPIO 43), which only rev 0.4 pulls down, read with the internal pull-up for 100 µs. Elsewhere nothing new is touched, so one `pcb_drive` serves both boards. `s`: `board=rev0.4` or `rev0.3/bb48`.
+- **The card's power switch (rev 0.4):** a card that's in but won't start over SDIO (left in SPI mode by other firmware, or stuck after a warm restart, both ended only by a power cycle) has its six lines released, its power cut for 250 ms (`board::CARD_OFF_MS`, to be measured on the board) and restored, and one more try before the SPI fallback. `s`: `card_power_cycles`.
+- **DASP# (rev 0.4)** lights with the activity LED: the PC case's disk light. Open drain, 12 mA, never driven high.
+- **`p` (rev 0.4):** `PINS DASP#= PDIAG#= CSEL= SD_PWR#=`. PDIAG# and CSEL are only read: sharing the cable with a real drive needs the drive to answer as one device only.
+
+### Changed
+- **The platform and Arduino-Pico pinned** in `platformio.ini` (platform `5d4561a`, Arduino-Pico `fd65f6d4`), as the rig has measured them: unpinned, CI fetched a newer Arduino-Pico (`5ff4b2e`) whose `.data` is 32 bytes larger, and `check_core1_layout.py` failed on `pcb_drive` (as `main` would have on a fresh run). The firmware built here is unchanged.
+
+### Tested
+- Builds (`bb48`, `bb48_drive`, `pcb_drive`); core 1's code is unchanged (`check_core1_ram.py`: 121 functions; `check_core1_layout.py`: 106 functions, none moved on either drive build); `pytest -m sim` 531 passed; native tests 6,795 checks, 0 failures.
+- **The first rev 0.4 board, 11 Dec, on the Mac by USB-C alone** (no card, no cable): `READY HDDSynthPro 0.35.3-dev.1 slice3`; `s` says `board=rev0.4 card_power_cycles=0`; `p` says `BUS_EN#=0`, `SD_CD=1` and `PINS DASP#=1 PDIAG#=1 CSEL=1 SD_PWR#=0`, as [pcb-bringup-rev04.md](pcb-bringup-rev04.md) step 2 expects. The solder-bridge test (`x`, `Y`, cable unplugged): `SHORTTEST OK 26 pins`.
+- **The card and its power switch (rev 0.4), 11 Dec:** card detect reads `SD_CD=1` out and `SD_CD=0` in (the polarity rev 0.3 left unchecked). A card put in after a boot with none runs over SPI (its PIO block went to the diagnostics at boot, as on rev 0.3), which leaves it in SPI mode; after `!` (a warm restart, the card's power never cut) SDIO failed to start it, the drive cut the card's power through SD_PWR# for 250 ms and tried again, and the card started over SDIO in high-speed mode (`bus=sdio clock=high-speed`, calibration `commands=1111 reads=111 delay=1`), serving `ICL386.IMG`: `card_power_cycles=1`, no SPI fallback. Rev 0.3 would have run that card over SPI until it was taken out. Not yet measured: the rail's fall with a meter or scope, and whether 250 ms can shrink.
+- **Through the JMicron (Mac), 11 Dec, the test disk (`T`), the card's settings for the ICL 386 (`isa = on`, `dma = on`):** with the 40-pin cable in, `p` says `CSEL=0` (the cable says device 0), `PDIAG#=1`, `DASP#=1` idle and `DASP#=0` caught during a burst of writes; the adapter detected the drive (serial `984220294922`) and used multiword DMA 2. Slices 3 and 4 passed (7 tests). `-m speed`: reads 6.44 MB/s, random 4 KB 837 IOPS, writes 13.56 MB/s (rev 0.3 on 0.35.0: 6.78-6.80, 801-810, 13.13-13.25); worst read 1,320 ns (Alternate Status); `bus_bad=0` over 1,545 sectors and 2.4 million DMA words, `iordy_ignored=0`. Then an hour's card soak (`-m cardsoak`, seed 1077978832) on `HDDBENCH.IMG` over SDIO in high-speed mode by multiword DMA 2 passed: **0 wrong** in 7.74 GB written and 11.67 GB read, every sector checked, a full read-back at 30 minutes right (6.1 s); `card_lost=0`, `card_restarts=0`, `card_power_cycles=0`, `iordy_ignored=0`; writes 2.1-2.4 MB/s and reads 3.2-3.3 throughout, no slowing (rev 0.3 on 0.35.0, from Windows, 18 Nov: 1.9 and 2.9, then slower after 70 minutes).
+- **Lesson:** the adapter went on while the drive served `ICL386.IMG`, and macOS mounted it and wrote to it (several hundred WRITE DMA, its own hidden folders) before the drive moved to the test disk, as CLAUDE.md's rig notes warn. Serve `T` or `J` before the adapter goes on.
 
 ### Tested (on 0.35.0, 17-18 Nov, the PCB through the JMicron on the Windows rig)
 - **The card soak in high-speed mode** (`-m cardsoak`, owed since 0.34.0): `pcb_drive` serving `HDDBENCH.IMG` over SDIO in high-speed mode (the calibration `commands=1111 reads=111 delay=1` at the start and still at the end) by multiword DMA 2 (offered by `dma = auto` once learned, then a re-detection). About 10 hours in two runs: 3 h 18 min, then 6 h 40 min (passed). **0 wrong** in 57.2 GB written and 86.9 GB read, every sector checked as read, and 20 full read-backs; no card lost or restarted, high-speed mode never ended, `iordy_ignored=0`, no `STUCK`, `SLOWREAD`, `BUSERR` or `CARD` lines. The first run stopped when the adapter reset the drive (two RESET# pulses) 7 ms into a READ DMA of 89 sectors and came back with its USB serial garbled (`152D20337A0C`), as it does when it declines; the drive answered right after one re-detection. Writes 1.9 MB/s and reads 2.9 for the first 70 minutes, then 1.55 and 2.35 (a full read-back 7.7 s, then 10.8 s), as 0.31.0's soak at default speed slowed; the second run was slow from its start, so the card's own state, it seems. One card so far.

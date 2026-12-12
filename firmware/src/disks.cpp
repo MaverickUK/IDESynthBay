@@ -60,6 +60,7 @@
 #include "sd_card.h"
 #include "scratch.h"
 #include "welcome_disk.h"
+#include "write_back_drive.h"
 #include "welcome_text.h"
 #endif
 
@@ -453,6 +454,14 @@ void chooseDisk() {
     bus_observer::setImageChecks(!g_isa.load() && !g_test_disk);
     reserveOverlay();  // before device 1's folder list, which takes what RAM is left
     if (!g_device0_cdrom) chooseDevice1();  // a CD-ROM as device 0 is alone on the cable
+    // write_back = on: device 0's image (or the bench image) behind the
+    // write-back cache, in RAM (what device 1's folder list leaves) or with
+    // write_back_psram = on in rev 0.4's PSRAM; never the test disk, the
+    // welcome disk or a CD-ROM's disc.
+    if (std::strcmp(g_disk_name, "image") == 0 || std::strcmp(g_disk_name, "bench") == 0)
+        g_disk = write_back_drive::wrap(*g_disk, g_config.write_back, g_config.write_back_psram);
+    else if (g_config.write_back)
+        write_back_drive::setState("not an image");
     // Core 1 shares out the PIO blocks next, by whether the card holds one: so
     // after device 1's image, folder or disc is open (with device 0 on the
     // test disk the card would otherwise be parked under them).
@@ -564,9 +573,9 @@ void serviceDiscChange() {
 // the rest of the file and its comments (the defaults if there is no file).
 void editConfig(const char* line) {
     const char* eq = strchr(line, '=');
-    char key[16] = "", value[drive_config::MAX_NAME + 1] = "";
+    char key[24] = "", value[drive_config::MAX_NAME + 1] = "";  // write_back_psram is 16
     if (eq) {
-        std::sscanf(line, " %15[^= \t]", key);
+        std::sscanf(line, " %23[^= \t]", key);
         std::sscanf(eq + 1, " %64[^\r\n]", value);
         for (char* p = key; *p; ++p) *p = char(tolower(*p));
         for (size_t n = strlen(value); n && (value[n - 1] == ' ' || value[n - 1] == '\t'); --n) value[n - 1] = '\0';
@@ -594,7 +603,7 @@ void editConfig(const char* line) {
     }
     size_t n = drive_config::setKey(text, len, key, value, edited, drive_config::MAX_FILE);
     if (n == 0) {
-        Serial.printf("# E: '%s' isn't a setting (image, mode, dma, write_behind, read_ahead, activity_link, seek_timing, isa, early_answers, iordy, register_table, sd_high_speed, geometry), "
+        Serial.printf("# E: '%s' isn't a setting (image, mode, dma, write_behind, write_back, write_back_psram, read_ahead, activity_link, seek_timing, isa, early_answers, iordy, register_table, sd_high_speed, geometry), "
                       "or the file would be too long\n", key);
         return;
     }
@@ -643,12 +652,15 @@ void printConfig() {
     } else if (g_device1_note[0]) {
         Serial.printf("CONFIG device1 not used: %s\n", g_device1_note);
     }
-    Serial.printf("CONFIG dmarq=%s dma=%s write_behind=%s read_ahead=%s activity_link=%s isa=%s early_answers=%s iordy=%s register_table=%s\n",
+    Serial.printf("CONFIG dmarq=%s dma=%s write_behind=%s write_back=%s read_ahead=%s activity_link=%s isa=%s early_answers=%s iordy=%s register_table=%s\n",
                   g_dmarq_wired.load() ? "wired" : "absent", g_config.dma_auto ? "auto" : drive_config::onOff(g_config.dma),
-                  drive_config::onOff(g_config.write_behind), drive_config::onOff(g_config.read_ahead),
+                  drive_config::onOff(g_config.write_behind), drive_config::onOff(g_config.write_back),
+                  drive_config::onOff(g_config.read_ahead),
                   drive_config::onOff(g_config.activity_link), drive_config::onOff(g_config.isa),
                   drive_config::onOff(g_config.early_answers), drive_config::onOff(g_config.iordy),
                   drive_config::onOff(g_config.register_table));
+    if (g_config.write_back)
+        write_back_drive::printConfig();
     if (g_config.dma_auto && !g_bus_auto.load())
         Serial.printf("CONFIG dma = auto: no DMA offered, as it needs bus = auto (or console P a) to learn the PC\n");
     else if (g_config.dma_auto)

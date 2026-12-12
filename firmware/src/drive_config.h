@@ -11,6 +11,8 @@
 //   dma = auto             # whether auto may offer multiword DMA (where DMARQ is wired): on, off,
 //                          # or auto (the default): once bus = auto has learned the host isn't an ISA card
 //   write_behind = on      # acknowledge a write while it's stored (faster)
+//   write_back = off       # writes kept in RAM, written to the card later (docs/write-back.md)
+//   write_back_psram = off # rev 0.4: the write-back cache in the PSRAM instead (2 MB)
 //   read_ahead = on        # fetch the next sector while the host reads this one
 //   activity_link = on     # tell an HDD Synth what the drive is doing
 //   seek_timing = off      # hold commands for as long as a modelled drive would
@@ -102,6 +104,12 @@ constexpr bool DEFAULT_DMA = false;
 // dma = auto by default since 0.35.0 (an explicit on or off still counts)
 constexpr bool DEFAULT_DMA_AUTO = true;
 constexpr bool DEFAULT_WRITE_BEHIND = true;
+// write_back = on: device 0's image behind a cache in rev 0.4's PSRAM
+// (docs/write-back.md). Off until it has been soaked.
+constexpr bool DEFAULT_WRITE_BACK = false;
+// write_back_psram = on: the cache in the PSRAM (2 MB) rather than RAM (up
+// to 256 KB, what the heap can spare).
+constexpr bool DEFAULT_WRITE_BACK_PSRAM = false;
 constexpr bool DEFAULT_SD_HIGH_SPEED = true;  // it checks itself at every start and falls back (0.35.0)
 constexpr bool DEFAULT_READ_AHEAD = true;
 constexpr bool DEFAULT_ACTIVITY_LINK = true;
@@ -147,6 +155,8 @@ struct Config {
     bool dma = DEFAULT_DMA;                    // `auto` may offer multiword DMA
     bool dma_auto = DEFAULT_DMA_AUTO;          // dma = auto: offered once bus = auto has learned the host
     bool write_behind = DEFAULT_WRITE_BEHIND;  // see Device::setWriteBehind
+    bool write_back = DEFAULT_WRITE_BACK;      // see write_back.h
+    bool write_back_psram = DEFAULT_WRITE_BACK_PSRAM;
     bool read_ahead = DEFAULT_READ_AHEAD;      // see Device::setReadAhead
     bool activity_link = DEFAULT_ACTIVITY_LINK;
     bool isa = DEFAULT_ISA;
