@@ -1,6 +1,6 @@
 # Write-back cache in the PSRAM (rev 0.4)
 
-Branch `psram-cache`, 0.35.3-wb.1. The setting is `write_back = on` in `HDDSYNTH.INI` and is **off by default**. The code is `firmware/src/write_back.h` (pure C++, host-tested in `test/native/test_write_back.cpp`) and `firmware/src/write_back_drive.*` (the drive's side).
+Branch `psram-cache`, 0.35.3-wb.3. The setting is `write_back = on` in `HDDSYNTH.INI` and is **off by default**. The code is `firmware/src/write_back.h` (pure C++, host-tested in `test/native/test_write_back.cpp`) and `firmware/src/write_back_drive.*` (the drive's side).
 
 ## Why
 
@@ -26,8 +26,10 @@ That trade-off is the owner's to decide ([pcb-bom.md](pcb-bom.md), open question
 - **Order:** the slots are a ring in the order the sectors were first written. An index (a hash table, open addressing) finds a sector's slot by LBA.
 - **Draining:** `housekeeping()` calls `service()` once a millisecond. It writes the oldest sector, with the sectors after it in the ring whose LBAs follow on (up to 32), in one card write (`BlockSource::writeRun`; `ImageDisk` makes it one `writeAt`). It drains when:
   - the host has neither read nor written for 50 ms, or
-  - the oldest cached write is 1 s old (so a host that never goes quiet still has its writes on the card within about a second), or
-  - the cache is full: the write that found it full waits while the oldest run goes out.
+  - the oldest cached write is 1 s old, so a host that never goes quiet still has its writes on the card within about a second. The exception is a host streaming past a full cache (below): then only a quiet host drains it.
+- **A full cache:** a write that finds it full goes straight to the card, as with no cache. That's safe, because the sector isn't cached, so no older copy of it is waiting. During a long copy the cache therefore holds the copy's first 2 MB until the host goes quiet, which can be longer than a second. Two other ways were tried and were slower (12 Dec, below):
+  - **wb.1** made the write wait while the oldest run went out. The host then waited for both the copy out of the PSRAM and the card's write, with no overlap.
+  - **wb.2** went straight through when full, but kept draining by age during the stream. Each run drained broke into the card's sequential writing.
 - **FLUSH CACHE** writes everything cached, then syncs the file. So does every write when the host has turned the drive's write cache off (SET FEATURES 82h): that makes every write carry the flush flag, which empties the cache.
 - **The firmware's own restarts** (`!`, `J`, `T`, `P`, `b`, and the restart after a card is put back) flush first and print `WRITEBACK flushed N sectors in M ms`, or `WRITEBACK LOST N sectors` if the card refuses them.
 - **Card errors:** a run the card refuses stays cached and is tried again every 500 ms; reads still find it. `WRITEBACK card refused lba=...` is printed when that starts, and `WRITEBACK card takes writes again` when it ends. If the cache is full and the card refuses, the new write goes straight to the card and the host sees the error.
@@ -56,17 +58,31 @@ That trade-off is the owner's to decide ([pcb-bom.md](pcb-bom.md), open question
 | `wb_hits` | Reads answered from the cache |
 | `wb_written` | Sectors written to the card |
 | `wb_runs` | The card writes they took |
-| `wb_full_waits` | Writes that found the cache full and waited |
-| `wb_through` | Writes sent straight to the card (full, and the card refusing) |
+| `wb_through` | Writes sent straight to the card because the cache was full |
 | `wb_errors` | Runs the card refused |
+
+## Measured (12 Dec 2026, rev 0.4, `HDDBENCH.IMG`, multiword DMA through the JMicron on the Mac)
+
+The 48 MB and 2 MB writes are unique data, each written in 1 MB writes and read back and checked; all read back right, with no card errors.
+
+| Test | Cache off | wb.1 | wb.2 | wb.3 |
+|---|---|---|---|---|
+| 48 MB sustained write | 7.90-8.06 MB/s | 4.37 | 6.31-6.40 | **8.01-8.09** |
+| 2 MB burst write (fits the cache) | 7.74 | 13.84 | 13.86 | **13.62** |
+| `-m speed` sequential write (it rewrites the same 256 sectors) | 5.99-7.19 | 13.21-13.34 | 12.94 | 13.20 |
+| `-m speed` sequential read | 11.11-11.22 | 11.17-11.18 | 11.11 | 11.20 |
+
+The first burst after each replug ran at about 0.75 MB/s whether the cache was on or off: a rig artefact, left out of the table.
+
+So bursts of up to 2 MB are written at the bus's speed (13.5 MB/s by DMA into RAM), and long copies run as fast as without the cache. The `-m speed` write figure flatters the cache: it rewrites a small area, which the cache absorbs.
 
 ## Tested so far
 
-- Native tests: read-your-writes, rewrites, draining on quiet and on age, a full cache, runs merged and cut at the ring's wrap, refused runs kept and retried, refusal with a full cache, writes past the end, `ImageDisk::writeRun` as one file write, and a randomised run (20 seeds, 20,000 steps each) against a map.
+- Native tests: read-your-writes, rewrites, draining on quiet and on age, no age drain while streaming past a full cache, a full cache written through, runs merged and cut at the ring's wrap, refused runs kept and retried, refusal with a full cache, writes past the end, `ImageDisk::writeRun` as one file write, and a randomised run (20 seeds, 20,000 steps each) against a map.
 - All three builds. Core 1's code hasn't moved. Core 0's RAM block is 376 bytes longer at its end (the cache's read, write and lookup, and the PSRAM copy), so `.bss` starts 352 bytes later. Under the layout rule, it is benchmarked before the layout is recorded.
 
 ## Still to do
 
-1. On the board: before-and-after write speeds on `HDDBENCH.IMG` through the adapter (`-m speed`, DMA), reads to check the new layout costs nothing, and a card soak with the cache on.
+1. On the board: reads on the test disk, to check the new layout costs nothing (then record it), and a card soak with the cache on.
 2. A decision on power loss before the default could change.
-3. Possibly later: drain in smaller steps when the host is busy (a 32-sector run takes the card about 2 ms, during which core 0 serves no fetches), and use the cache for device 1.
+3. Possibly later: drain in smaller steps when the host is busy (a 32-sector run takes the card about 2 ms, during which core 0 serves no fetches); a time limit on the first 2 MB of a long copy; the cache for device 1.

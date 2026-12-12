@@ -137,6 +137,21 @@ TEST(test_wb_drains_on_age_while_busy) {
     CHECK_EQ(r.disk.tag(100), 1);
 }
 
+TEST(test_wb_no_age_drain_while_streaming_past_a_full_cache) {
+    Rig r(100000, 4);
+    r.wb.service(0);
+    for (uint32_t i = 0; i < 4; ++i) r.put(i * 10, 1);  // full, stamped at 0
+    uint32_t lba = 1000;
+    for (uint32_t t = 1; t <= 2000; ++t) {
+        r.put(lba++, 2);  // straight to the disk
+        CHECK(!r.wb.service(t));  // never quiet, and streaming: no drain by age
+    }
+    CHECK_EQ(r.wb.cachedNow(), 4u);
+    r.get(5);  // the stream stops; the host only reads
+    CHECK(r.wb.service(2001));  // old, and not streaming now
+    CHECK_EQ(r.wb.written(), 1u);
+}
+
 TEST(test_wb_merges_consecutive_sectors_into_runs) {
     Rig r(1000, 64, 8);
     for (uint32_t i = 0; i < 20; ++i) r.put(200 + i, uint16_t(i + 1));
@@ -154,17 +169,21 @@ TEST(test_wb_merges_consecutive_sectors_into_runs) {
     CHECK_EQ(r.wb.runs(), 4u);
 }
 
-TEST(test_wb_full_cache_makes_room) {
+TEST(test_wb_full_cache_writes_through) {
     Rig r(1000, 4, 2);
     for (uint32_t i = 0; i < 4; ++i) r.put(i * 10, uint16_t(i + 1));  // none consecutive
     CHECK_EQ(r.wb.cachedNow(), 4u);
-    CHECK(r.put(77, 5));  // full: the oldest goes out first
-    CHECK_EQ(r.wb.fullWaits(), 1u);
-    CHECK_EQ(r.disk.tag(0), 1);
+    CHECK(r.put(77, 5));  // full: straight to the disk
+    CHECK_EQ(r.wb.throughWrites(), 1u);
+    CHECK_EQ(r.disk.tag(77), 5);
+    CHECK_EQ(r.disk.tag(0), 0);  // the cached ones still wait
     CHECK_EQ(r.wb.cachedNow(), 4u);
     CHECK_EQ(r.get(77), 5);
+    CHECK(r.put(10, 22));  // a cached sector is still rewritten in its slot, full or not
+    CHECK_EQ(r.get(10), 22);
+    CHECK_EQ(r.wb.throughWrites(), 1u);
     CHECK(r.wb.flush());
-    for (uint32_t i = 0; i < 4; ++i) CHECK_EQ(r.disk.tag(i * 10), uint16_t(i + 1));
+    for (uint32_t i = 0; i < 4; ++i) CHECK_EQ(r.disk.tag(i * 10), uint16_t(i == 1 ? 22 : i + 1));
     CHECK_EQ(r.disk.tag(77), 5);
 }
 
@@ -215,7 +234,8 @@ TEST(test_wb_full_and_refused_writes_through) {
     CHECK(!r.put(3, 3));  // no room, the disk refuses: the host sees the error
     r.disk.refuse = false;
     CHECK_EQ(r.wb.throughWrites(), 1u);
-    CHECK(r.put(4, 4));  // room made now
+    CHECK(r.put(4, 4));  // still full: straight to the disk
+    CHECK_EQ(r.disk.tag(4), 4);
     CHECK(r.wb.flush());
     CHECK_EQ(r.disk.tag(1), 1);
     CHECK_EQ(r.disk.tag(2), 2);
@@ -304,8 +324,9 @@ void runWriteBackTests() {
     RUN(test_wb_rewrite_keeps_one_slot);
     RUN(test_wb_drains_when_quiet);
     RUN(test_wb_drains_on_age_while_busy);
+    RUN(test_wb_no_age_drain_while_streaming_past_a_full_cache);
     RUN(test_wb_merges_consecutive_sectors_into_runs);
-    RUN(test_wb_full_cache_makes_room);
+    RUN(test_wb_full_cache_writes_through);
     RUN(test_wb_ring_wraps_and_runs_stop_at_the_wrap);
     RUN(test_wb_refused_writes_stay_cached_and_retry);
     RUN(test_wb_full_and_refused_writes_through);

@@ -4,12 +4,21 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.35.3-wb.3] - 2026-12-12 (branch `psram-cache`)
+
+### Changed
+- **A write that finds the cache full goes straight to the card** (wb.2), and while the host streams past a full cache, the cache drains only once the host is quiet, not by age (wb.3). Measured on `HDDBENCH.IMG` by DMA, unique data read back and checked ([write-back.md](write-back.md#measured-12-dec-2026-rev-04-hddbenchimg-multiword-dma-through-the-jmicron-on-the-mac)):
+  - 48 MB sustained: wb.1 4.37 MB/s, wb.2 6.31-6.40, **wb.3 8.01-8.09**, against 7.90-8.06 with the cache off.
+  - 2 MB bursts: 13.6-13.9 MB/s, against 7.7 off.
+  - Reads unchanged (11.1-11.2).
+- `s`: `wb_full_waits` is gone; `wb_through` counts the writes sent straight to the card.
+
 ## [0.35.3-wb.1] - 2026-12-12 (branch `psram-cache`, from `psram`)
 
 [docs/rev04-plan.md](rev04-plan.md) item 3: a write-back cache in rev 0.4's PSRAM ([docs/write-back.md](write-back.md)). Off by default until power loss is decided ([pcb-bom.md](pcb-bom.md), open question 6) and it has been soaked.
 
 ### Added
-- **`write_back = on`** (`HDDSYNTH.INI`, default off): device 0's image (or `HDDBENCH.IMG`) behind `write_back::Disk` (`write_back.h`, pure C++). A written sector goes into the PSRAM (2 MB, 4,096 slots, uncached) and is acknowledged at once. Reads look in the cache first. `housekeeping()` drains it oldest first, in runs of up to 32 consecutive sectors written to the card in one go, when the host has been quiet for 50 ms, when the oldest write is 1 s old, or at once when it's full. FLUSH CACHE (and so every write with the host's write cache off) empties it, and so do the firmware's own restarts (`WRITEBACK flushed ...`). A run the card refuses stays cached and is retried every 500 ms (`WRITEBACK card refused ...`). It takes about 64 KB of heap, only when on. `S`: `CONFIG write_back: ...`; `s`: `write_back=` and `wb_*` counters.
+- **`write_back = on`** (`HDDSYNTH.INI`, default off): device 0's image (or `HDDBENCH.IMG`) behind `write_back::Disk` (`write_back.h`, pure C++). A written sector goes into the PSRAM (2 MB, 4,096 slots, uncached) and is acknowledged at once. Reads look in the cache first. `housekeeping()` drains it oldest first, in runs of up to 32 consecutive sectors written to the card in one go, when the host has been quiet for 50 ms or when the oldest write is 1 s old; a full cache made the write wait for the oldest run (changed in wb.2). FLUSH CACHE (and so every write with the host's write cache off) empties it, and so do the firmware's own restarts (`WRITEBACK flushed ...`). A run the card refuses stays cached and is retried every 500 ms (`WRITEBACK card refused ...`). It takes about 64 KB of heap, only when on. `S`: `CONFIG write_back: ...`; `s`: `write_back=` and `wb_*` counters.
 - `BlockSource::writeRun()`: several consecutive sectors in one write; `ImageDisk` makes it one `writeAt`.
 - `psram::uncached()` and `psram::reserve()`: with the cache on, `Q` refuses to run (the pattern test would overwrite it).
 

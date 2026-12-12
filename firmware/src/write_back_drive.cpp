@@ -123,9 +123,9 @@ void printStats() {
                   (unsigned long)s_disk->cachedNow(), (unsigned long)s_disk->maxCached(),
                   (unsigned long)s_disk->oldestAgeMs(), (unsigned long)s_disk->cached(),
                   (unsigned long)s_disk->rewrites(), (unsigned long)s_disk->readHits());
-    Serial.printf(" wb_written=%lu wb_runs=%lu wb_full_waits=%lu wb_through=%lu wb_errors=%lu",
+    Serial.printf(" wb_written=%lu wb_runs=%lu wb_through=%lu wb_errors=%lu",
                   (unsigned long)s_disk->written(), (unsigned long)s_disk->runs(),
-                  (unsigned long)s_disk->fullWaits(), (unsigned long)s_disk->throughWrites(),
+                  (unsigned long)s_disk->throughWrites(),
                   (unsigned long)s_disk->errors());
 }
 

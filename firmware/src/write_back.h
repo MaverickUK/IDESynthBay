@@ -16,7 +16,8 @@
 // Draining (drainRun) writes the run starting at the head: the slots after it
 // whose LBAs follow on, up to the staging buffer's size, in one call to the
 // disk's writeRun. When it happens is the caller's: service() on a quiet host
-// or an old head, write() when the cache is full, flush() for all of it.
+// or an old head, flush() for all of it. A write that finds the cache full
+// goes straight to the disk.
 #pragma once
 
 #include <cstddef>
@@ -90,10 +91,14 @@ public:
             ++rewrites_;
             return true;
         }
-        if (count_ == mem_.slots) {  // full: make room, the host waiting
-            ++full_waits_;
-            if (!drainRun()) return writeThrough(lba, words);
-        }
+        // Full: this sector straight to the disk, as with no cache. Safe, as
+        // it isn't cached (nothing older of it waits), and for a long stream
+        // much faster than making room: the disk then writes while the host
+        // sends the next sector (write-behind), where draining a run first
+        // made the host wait for the copy out of the store and the disk's
+        // write both (48 MB sequential: 4.4 MB/s against 7.9 uncached, 12
+        // Dec 2026). What's cached goes out when the host is quiet or by age.
+        if (count_ == mem_.slots) return writeThrough(lba, words);
         uint32_t tail = (head_ + count_) % mem_.slots;
         store_.put(tail, words);
         mem_.slot_lba[tail] = lba;
@@ -122,9 +127,16 @@ public:
             seen_accesses_ = accesses_;
             last_access_ms_ = now_ms;
         }
+        // Writes going straight to the disk since the last call: the host is
+        // streaming past a full cache. Then only a quiet host drains it: a
+        // run drained by age in the middle broke the disk's sequential
+        // writing (48 MB: 6.3 MB/s against 7.9 uncached, 12 Dec 2026), so
+        // the oldest writes can wait longer than max_age_ms meanwhile.
+        bool streaming = through_ != seen_through_;
+        seen_through_ = through_;
         if (!count_) return false;
         bool quiet = uint32_t(now_ms - last_access_ms_) >= policy_.quiet_ms;
-        bool old = uint32_t(now_ms - mem_.slot_ms[head_]) >= policy_.max_age_ms;
+        bool old = !streaming && uint32_t(now_ms - mem_.slot_ms[head_]) >= policy_.max_age_ms;
         if (!quiet && !old) return false;
         // After a refusal, try again only now and then: the card may be out.
         if (failing_ && uint32_t(now_ms - last_failure_ms_) < RETRY_MS) return false;
@@ -170,9 +182,8 @@ public:
     uint32_t readHits() const { return read_hits_; }    // reads answered from the cache
     uint32_t written() const { return written_; }       // sectors written to the disk
     uint32_t runs() const { return runs_; }             // in this many writes
-    uint32_t fullWaits() const { return full_waits_; }  // writes that waited for room
     uint32_t errors() const { return errors_; }         // runs the disk refused
-    uint32_t throughWrites() const { return through_; } // written straight through (no room)
+    uint32_t throughWrites() const { return through_; } // written straight to the disk: the cache was full
     bool failing() const { return failing_; }
     uint32_t firstErrorLba() const { return first_error_lba_; }
     // How long the oldest cached write has waited, in ms (0 if none).
@@ -217,9 +228,9 @@ private:
         mem_.index[hole] = 0;
     }
 
-    // No room, and the oldest run wouldn't go: this sector straight to the
-    // disk (it isn't cached, so nothing older of it can be overtaken).
-    bool writeThrough(uint32_t lba, const uint16_t words[256]) {
+    // No room: this sector straight to the disk (it isn't cached, so nothing
+    // older of it can be overtaken).
+    CORE0_RAM bool writeThrough(uint32_t lba, const uint16_t words[256]) {
         ++through_;
         return base_.write(lba, words);
     }
@@ -235,7 +246,7 @@ private:
     bool failing_ = false;
     uint32_t last_failure_ms_ = 0, first_error_lba_ = 0;
     uint32_t max_count_ = 0, cached_ = 0, rewrites_ = 0, read_hits_ = 0, written_ = 0, runs_ = 0;
-    uint32_t full_waits_ = 0, errors_ = 0, through_ = 0;
+    uint32_t errors_ = 0, through_ = 0, seen_through_ = 0;
 };
 
 }  // namespace write_back
