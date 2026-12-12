@@ -13,7 +13,7 @@ The first step of [docs/rev04-plan.md](rev04-plan.md) item 3: rev 0.4's PSRAM se
 - **Console `Q`:** the PSRAM pattern test on or off. It times 1 MB written and read, then writes and checks every word, pass after pass, 4 KB a millisecond from `housekeeping()` so the drive is served between; a word's value is unique to it and changes every pass, inverted every other pass (`psram_test.h`, host-tested against a stuck data bit, a dead address line and lost writes). `PSRAM pass N ok|WRONG` each pass, `PSRAMERR` for up to 8 wrong words a pass.
 
 ### Changed
-- `.bss` starts 256 bytes later (8 bank periods): the two set-up functions in RAM. Core 1's code and core 0's RAM block are where they were (`check_core1_layout.py`); speeds to be compared on the rig before the layout is recorded.
+- `.bss` starts 256 bytes later (8 bank periods): the two set-up functions in RAM. Core 1's code and core 0's RAM block are where they were. Compared on 12 Dec with `rev04-firmware`'s build, the test disk, multiword DMA: reads 6.45-6.46 MB/s against 6.44, 834-840 IOPS against 828-837, writes 13.51-13.53 against 13.49-13.56 ([speed-log.md](speed-log.md)); the layout recorded for both drive builds.
 
 ### Tested
 - Native tests 20,089 checks, 0 failures; all three builds; `check_core1_ram.py` passes.

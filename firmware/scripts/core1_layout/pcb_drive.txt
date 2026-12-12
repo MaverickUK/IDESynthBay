@@ -104,4 +104,4 @@ core0 block 20003400-200049a4 (5540 bytes)
 200044a8    56 seek_timing::Scheduler::flushIdle(unsigned long long, seek_timing::Release&)
 200044e0   188 seek_timing::Scheduler::flushAll(unsigned long long, seek_timing::Release*)
 2000459c  1032 seek_timing::Scheduler::onSector(unsigned long long, unsigned long, unsigned long, bool, unsigned long)
-bss 2000d0c0
+bss 2000d1c0
