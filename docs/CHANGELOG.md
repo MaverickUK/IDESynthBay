@@ -4,6 +4,31 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.35.3-wb.5] - 2026-12-12 (branch `ram-cache`, from `psram-cache`)
+
+Is the PSRAM worth fitting for a write cache? A cache in the RP2350's own RAM measured the same, so not on today's evidence ([docs/write-back.md](write-back.md), *Summary*).
+
+### Added
+- **The write-back cache in RAM** (wb.4), on any board: `write_back = on` now takes as many sectors as the heap can spare, up to 512 (256 KB), keeping 32 KB free. That's 416 sectors (208 KB) with an image served and no folder as device 1. `write_back_psram = on` puts it in rev 0.4's PSRAM (2 MB) as before. The cache now takes its RAM after device 1 is chosen, so a folder's list gets its share first. `s`: `wb_where`, `wb_slots`.
+
+### Changed
+- **The cache drains after 3 ms with no reads or writes, not 50** (wb.5). A host writing at a steady pace (64 KB every 22 ms) never left 50 ms, so the cache filled once and then every write went to the card.
+- Console `E` takes keys of up to 23 characters, not 15: `write_back_psram` is 16.
+
+### Tested
+Measured on rev 0.4, `HDDBENCH.IMG`, multiword DMA through the JMicron, unique data read back and checked:
+
+| | Cache off | RAM, 208 KB | PSRAM, 2 MB |
+|---|---|---|---|
+| 192 KB bursts | 8.61 MB/s | 13.50 | 13.11 |
+| 64 KB writes at 3 MB/s, median | 7.5 ms | 4.9 | 4.9 |
+| Writes over 20 ms (of 384) | 8 | 6 | 5 |
+| Worst write | 72.5 ms | 42.0 | 46.6 |
+| 28 MB copy | 8.14 MB/s | 8.06 | 8.32 |
+
+- The slow writes left are card stalls during a drain: the SDIO driver waits for each write on core 0. Writes that don't block are what would let a cache, and the PSRAM's size, hide them.
+- Native tests 23,309 checks, 0 failures; all three builds; the layout unchanged (only the store's name, same addresses and sizes, recorded).
+
 ## [0.35.3-wb.3] - 2026-12-12 (branch `psram-cache`)
 
 ### Changed

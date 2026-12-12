@@ -131,7 +131,7 @@ Each PIO state machine sees one 32-pin GPIO window: 0–31 or 16–47. The fast 
 | L1 | 1 | Core regulator inductor, 3.3 µH | Abracon AOTA-B201610S3R3-101-T, or the BB48's PIM201610-3R3 | 2016 | Per the RP2350 design guide; placement matters |
 | Y1 | 1 | Crystal, 12 MHz | Abracon ABM8-12.000MHZ-B2-T | 3.2 × 2.5 mm | With 2 load caps (check the value for the chosen crystal) |
 | U2 | 1 | QSPI flash, firmware only | Winbond W25Q32JVSSIQ (4 MB) or W25Q128JVSIQ (16 MB) | SOIC-8 | Images are on the SD card |
-| U3 | 1 | QSPI PSRAM, 8 MB | APS6404L-3SQR-SN | SOIC-8 | Write cache for SD stalls, plus big read buffers. Recommended; its CS pin is fixed |
+| U3 | 1 | QSPI PSRAM, 8 MB | APS6404L-3SQR-SN | SOIC-8 | Write cache for SD stalls, plus big read buffers; its CS pin is fixed. **Measured on rev 0.4 (12 Dec 2026, [write-back.md](write-back.md)):** a write cache in it did no better than one in the RP2350's RAM, so it may be left unfitted (keep the footprint) unless card writes stop blocking or the HDD Synth's samples need it |
 | U4 | 1 | 16-bit transceiver, data | Nexperia 74LVC16245ADGG | TSSOP-48 | One half for DD0–7, the other for DD8–15; both DIRs tied together |
 | U5 | 1 | Octal buffer, address/config inputs | 74LVC244APW | TSSOP-20 | DA0–2, CS0#, CS1#, CSEL, DASP#/PDIAG# read-back |
 | U6, U7 | 2 | Dual Schmitt buffer, strobes | 74LVC2G17GW | SOT-363 | DIOR#, DIOW#, DMACK#, RESET# |

@@ -116,8 +116,8 @@ TEST(test_wb_drains_when_quiet) {
     r.wb.service(0);
     r.put(1, 7);
     CHECK(!r.wb.service(10));  // the host just wrote
-    CHECK(!r.wb.service(59));  // 49 ms since it was seen writing
-    CHECK(r.wb.service(60));
+    CHECK(!r.wb.service(12));  // 2 ms since it was seen writing
+    CHECK(r.wb.service(13));   // 3 ms: a gap between commands
     CHECK_EQ(r.disk.tag(1), 7);
     CHECK_EQ(r.wb.cachedNow(), 0u);
     CHECK(!r.wb.service(200));  // nothing left

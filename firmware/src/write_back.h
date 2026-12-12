@@ -39,7 +39,12 @@ public:
 
 // When to drain without being asked.
 struct Policy {
-    uint32_t quiet_ms = 50;     // the host has neither read nor written for this long
+    // The host has neither read nor written for this long: a gap between its
+    // commands. 50 ms (wb.1-wb.4) was never reached by a host writing at a
+    // steady pace (64 KB every 22 ms, a retro PC's 3 MB/s), so the cache
+    // filled once and then every write went to the card (12 Dec 2026). A
+    // long copy's gaps (about 0.6 ms between commands) stay under it.
+    uint32_t quiet_ms = 3;
     uint32_t max_age_ms = 1000; // or the oldest cached write is this old
 };
 

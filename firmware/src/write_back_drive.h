@@ -1,16 +1,20 @@
 // The write-back cache on the drive (docs/write-back.md): with
-// `write_back = on` on PCB rev 0.4, device 0's image sits behind
-// write_back::Disk (write_back.h), its sectors in the PSRAM. Core 0 only.
+// `write_back = on`, device 0's image sits behind write_back::Disk
+// (write_back.h), its sectors in RAM (any board) or, with
+// `write_back_psram = on`, in rev 0.4's PSRAM. Core 0 only.
 #pragma once
 
 #include "block_source.h"
 
 namespace write_back_drive {
 
-// At boot, once device 0's image is open: the cache in front of `image` if
-// `on` and the PSRAM is there (and the heap has its 64 KB), else `image`
-// itself. Says why not in `why` (for `S`'s CONFIG line).
-BlockSource* wrap(BlockSource& image, bool on);
+// At boot, once device 0's image is open and device 1 chosen: the cache in
+// front of `image` if `on`, in the PSRAM if `in_psram` (and it's there),
+// else in as much RAM as the heap can spare; else `image` itself, with the
+// reason in state().
+BlockSource* wrap(BlockSource& image, bool on, bool in_psram);
+// `S`'s CONFIG write_back line.
+void printConfig();
 
 // Whether it's in use, and why not ("off", "no PSRAM", "no RAM", "not an image").
 bool active();
@@ -27,7 +31,7 @@ void service();
 // back. Prints what was written, or what was lost.
 void flushNow();
 
-// For `s`: write_back, wb_dirty, wb_max, wb_cached, wb_rewrites, wb_hits,
+// For `s`: write_back, wb_where, wb_slots, wb_dirty, wb_max, wb_cached, wb_rewrites, wb_hits,
 // wb_written, wb_runs, wb_through, wb_errors.
 void printStats();
 

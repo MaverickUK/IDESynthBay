@@ -143,7 +143,9 @@ TEST(test_config_switches) {
     // write_back: off unless asked for.
     CHECK(!d.write_back);
     CHECK(parsed("write_back = on\n").write_back);
-    CHECK(drive_config::isKey("write_back"));
+    CHECK(drive_config::isKey("write_back") && drive_config::isKey("write_back_psram"));
+    CHECK(!d.write_back_psram);
+    CHECK(parsed("write_back_psram = on\n").write_back_psram);
     CHECK(!parsed(drive_config::defaultFile()).write_back);  // not in the sample file (its 4 KB are full)
     // Set twice: a warning, the last counts.
     Config t = parsed("dma = on\ndma = off\n");
