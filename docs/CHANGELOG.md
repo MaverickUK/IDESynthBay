@@ -12,6 +12,7 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
   - 2 MB bursts: 13.6-13.9 MB/s, against 7.7 off.
   - Reads unchanged (11.1-11.2).
 - `s`: `wb_full_waits` is gone; `wb_through` counts the writes sent straight to the card.
+- The layout recorded for both drive builds: core 0's RAM block is 360 bytes longer, `.bss` 352 bytes on, core 1's code unmoved. On the test disk by DMA: reads 6.45-6.46 MB/s as psram.1's, 858-875 IOPS (834-840), writes 13.44-13.50 (13.51-13.53) ([speed-log.md](speed-log.md)).
 
 ## [0.35.3-wb.1] - 2026-12-12 (branch `psram-cache`, from `psram`)
 
@@ -23,7 +24,7 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 - `psram::uncached()` and `psram::reserve()`: with the cache on, `Q` refuses to run (the pattern test would overwrite it).
 
 ### Changed
-- Core 0's RAM block is 376 bytes longer at its end (the cache's read, write and lookup, and the PSRAM copy), so `.bss` starts 352 bytes later; core 1's code hasn't moved. The layout isn't recorded yet: benchmark first.
+- Core 0's RAM block is 376 bytes longer at its end (the cache's read, write and lookup, and the PSRAM copy), so `.bss` starts 352 bytes later; core 1's code hasn't moved. The layout isn't recorded yet: benchmark first (done in wb.3).
 
 ### Tested
 - Native tests 21,299 checks, 0 failures (12 new write-back tests, including a randomised run against a map); all three builds; `check_core1_ram.py` passes.

@@ -79,10 +79,10 @@ So bursts of up to 2 MB are written at the bus's speed (13.5 MB/s by DMA into RA
 ## Tested so far
 
 - Native tests: read-your-writes, rewrites, draining on quiet and on age, no age drain while streaming past a full cache, a full cache written through, runs merged and cut at the ring's wrap, refused runs kept and retried, refusal with a full cache, writes past the end, `ImageDisk::writeRun` as one file write, and a randomised run (20 seeds, 20,000 steps each) against a map.
-- All three builds. Core 1's code hasn't moved. Core 0's RAM block is 376 bytes longer at its end (the cache's read, write and lookup, and the PSRAM copy), so `.bss` starts 352 bytes later. Under the layout rule, it is benchmarked before the layout is recorded.
+- All three builds. Core 1's code hasn't moved. Core 0's RAM block is 360 bytes longer at its end in wb.3 (the cache's read, write and lookup, and the PSRAM copy), so `.bss` starts 352 bytes later. Benchmarked on the test disk (reads as before) and recorded on 12 Dec.
 
 ## Still to do
 
-1. On the board: reads on the test disk, to check the new layout costs nothing (then record it), and a card soak with the cache on.
+1. On the board: a card soak with the cache on. (The new layout cost nothing on the test disk, reads 6.45-6.46 MB/s as before, and is recorded: [speed-log.md](speed-log.md).)
 2. A decision on power loss before the default could change.
 3. Possibly later: drain in smaller steps when the host is busy (a 32-sector run takes the card about 2 ms, during which core 0 serves no fetches); a time limit on the first 2 MB of a long copy; the cache for device 1.
