@@ -14,6 +14,9 @@ Firmware for PCB rev 0.4's new lines, written on 18 Nov in the HDD Synth Pro rep
 - **DASP# (rev 0.4)** lights with the activity LED: the PC case's disk light. Open drain, 12 mA, never driven high.
 - **`p` (rev 0.4):** `PINS DASP#= PDIAG#= CSEL= SD_PWR#=`. PDIAG# and CSEL are only read: sharing the cable with a real drive needs the drive to answer as one device only.
 
+### Changed
+- **The platform and Arduino-Pico pinned** in `platformio.ini` (platform `5d4561a`, Arduino-Pico `fd65f6d4`), as the rig has measured them: unpinned, CI fetched a newer Arduino-Pico (`5ff4b2e`) whose `.data` is 32 bytes larger, and `check_core1_layout.py` failed on `pcb_drive` (as `main` would have on a fresh run). The firmware built here is unchanged.
+
 ### Tested
 - Builds (`bb48`, `bb48_drive`, `pcb_drive`); core 1's code is unchanged (`check_core1_ram.py`: 121 functions; `check_core1_layout.py`: 106 functions, none moved on either drive build); `pytest -m sim` 531 passed; native tests 6,795 checks, 0 failures.
 - **The first rev 0.4 board, 11 Dec, on the Mac by USB-C alone** (no card, no cable): `READY HDDSynthPro 0.35.3-dev.1 slice3`; `s` says `board=rev0.4 card_power_cycles=0`; `p` says `BUS_EN#=0`, `SD_CD=1` and `PINS DASP#=1 PDIAG#=1 CSEL=1 SD_PWR#=0`, as [pcb-bringup-rev04.md](pcb-bringup-rev04.md) step 2 expects. The solder-bridge test (`x`, `Y`, cable unplugged): `SHORTTEST OK 26 pins`.
