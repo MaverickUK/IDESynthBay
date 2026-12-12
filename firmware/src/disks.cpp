@@ -60,6 +60,7 @@
 #include "sd_card.h"
 #include "scratch.h"
 #include "welcome_disk.h"
+#include "write_back_drive.h"
 #include "welcome_text.h"
 #endif
 
@@ -385,6 +386,12 @@ void chooseDisk() {
             useImage(drive_config::DEFAULT_IMAGE, why))
             g_disk_name = "image";
     }
+    // write_back = on: device 0's image (or the bench image) behind the PSRAM
+    // cache; never the test disk, the welcome disk or a CD-ROM's disc.
+    if (std::strcmp(g_disk_name, "image") == 0 || std::strcmp(g_disk_name, "bench") == 0)
+        g_disk = write_back_drive::wrap(*g_disk, g_config.write_back);
+    else if (g_config.write_back)
+        write_back_drive::setState("not an image");
     g_disk_ms = millis() - start;
     g_pio_mode.store(drive_config::pioModeOffered(g_config.mode), std::memory_order_relaxed);
     g_mode_asked.store(uint8_t(g_config.mode), std::memory_order_relaxed);  // core 1 decides DMA from it
@@ -594,7 +601,7 @@ void editConfig(const char* line) {
     }
     size_t n = drive_config::setKey(text, len, key, value, edited, drive_config::MAX_FILE);
     if (n == 0) {
-        Serial.printf("# E: '%s' isn't a setting (image, mode, dma, write_behind, read_ahead, activity_link, seek_timing, isa, early_answers, iordy, register_table, sd_high_speed, geometry), "
+        Serial.printf("# E: '%s' isn't a setting (image, mode, dma, write_behind, write_back, read_ahead, activity_link, seek_timing, isa, early_answers, iordy, register_table, sd_high_speed, geometry), "
                       "or the file would be too long\n", key);
         return;
     }
@@ -643,12 +650,16 @@ void printConfig() {
     } else if (g_device1_note[0]) {
         Serial.printf("CONFIG device1 not used: %s\n", g_device1_note);
     }
-    Serial.printf("CONFIG dmarq=%s dma=%s write_behind=%s read_ahead=%s activity_link=%s isa=%s early_answers=%s iordy=%s register_table=%s\n",
+    Serial.printf("CONFIG dmarq=%s dma=%s write_behind=%s write_back=%s read_ahead=%s activity_link=%s isa=%s early_answers=%s iordy=%s register_table=%s\n",
                   g_dmarq_wired.load() ? "wired" : "absent", g_config.dma_auto ? "auto" : drive_config::onOff(g_config.dma),
-                  drive_config::onOff(g_config.write_behind), drive_config::onOff(g_config.read_ahead),
+                  drive_config::onOff(g_config.write_behind), drive_config::onOff(g_config.write_back),
+                  drive_config::onOff(g_config.read_ahead),
                   drive_config::onOff(g_config.activity_link), drive_config::onOff(g_config.isa),
                   drive_config::onOff(g_config.early_answers), drive_config::onOff(g_config.iordy),
                   drive_config::onOff(g_config.register_table));
+    if (g_config.write_back)
+        Serial.printf("CONFIG write_back: %s\n", write_back_drive::active() ? "on, device 0's image cached in the PSRAM (2 MB)"
+                                                                            : write_back_drive::state());
     if (g_config.dma_auto && !g_bus_auto.load())
         Serial.printf("CONFIG dma = auto: no DMA offered, as it needs bus = auto (or console P a) to learn the PC\n");
     else if (g_config.dma_auto)

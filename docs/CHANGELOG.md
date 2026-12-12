@@ -4,6 +4,21 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.35.3-wb.1] - 2026-12-12 (branch `psram-cache`, from `psram`)
+
+[docs/rev04-plan.md](rev04-plan.md) item 3: a write-back cache in rev 0.4's PSRAM ([docs/write-back.md](write-back.md)). Off by default until power loss is decided ([pcb-bom.md](pcb-bom.md), open question 6) and it has been soaked.
+
+### Added
+- **`write_back = on`** (`HDDSYNTH.INI`, default off): device 0's image (or `HDDBENCH.IMG`) behind `write_back::Disk` (`write_back.h`, pure C++). A written sector goes into the PSRAM (2 MB, 4,096 slots, uncached) and is acknowledged at once. Reads look in the cache first. `housekeeping()` drains it oldest first, in runs of up to 32 consecutive sectors written to the card in one go, when the host has been quiet for 50 ms, when the oldest write is 1 s old, or at once when it's full. FLUSH CACHE (and so every write with the host's write cache off) empties it, and so do the firmware's own restarts (`WRITEBACK flushed ...`). A run the card refuses stays cached and is retried every 500 ms (`WRITEBACK card refused ...`). It takes about 64 KB of heap, only when on. `S`: `CONFIG write_back: ...`; `s`: `write_back=` and `wb_*` counters.
+- `BlockSource::writeRun()`: several consecutive sectors in one write; `ImageDisk` makes it one `writeAt`.
+- `psram::uncached()` and `psram::reserve()`: with the cache on, `Q` refuses to run (the pattern test would overwrite it).
+
+### Changed
+- Core 0's RAM block is 376 bytes longer at its end (the cache's read, write and lookup, and the PSRAM copy), so `.bss` starts 352 bytes later; core 1's code hasn't moved. The layout isn't recorded yet: benchmark first.
+
+### Tested
+- Native tests 21,299 checks, 0 failures (12 new write-back tests, including a randomised run against a map); all three builds; `check_core1_ram.py` passes.
+
 ## [0.35.3-psram.1] - 2026-12-11 (branch `psram`, from `rev04-firmware`)
 
 The first step of [docs/rev04-plan.md](rev04-plan.md) item 3: rev 0.4's PSRAM set up and proven with a pattern test. Nothing lives in it yet.

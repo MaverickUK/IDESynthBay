@@ -13,6 +13,7 @@
 
 #include "board.h"
 #include "psram.h"
+#include "write_back_drive.h"
 #include "bus_sample.h"
 #include "config.h"
 #include "core1_ram.h"
@@ -470,6 +471,7 @@ static void printStats() {
     Serial.printf(" board=%s card_power_cycles=%lu card_off_ms=%u", board::name(), (unsigned long)sd_card::powerCycles(),
                   board::CARD_OFF_MS);
     psram::printStats();
+    write_back_drive::printStats();
     Serial.printf(" bus_trace=%d seq=%lu rand=%lu activity=%s",
                   (int)g_trace_bus.load(), (unsigned long)g_activity.sequentialCommands(),
                   (unsigned long)g_activity.randomCommands(), activity::stateName(g_activity.state()));
@@ -555,6 +557,7 @@ static void runShortTest() {
 // for the reset rather than returning, so nothing feeds the watchdog meanwhile
 // (with RIG_WATCHDOG_MS, loop() would put the restart off for good).
 void restart() {
+    write_back_drive::flushNow();  // write_back = on: the cached writes onto the card first
     watchdog_reboot(0, 0, 10);
     for (;;) tight_loop_contents();
 }
@@ -740,6 +743,7 @@ void handleConsole() {
                 printConfig();
                 break;
             case 'G':  // the card's read speed on the served image
+                write_back_drive::flushNow();  // it writes HDDBENCH.IMG past the cache
                 sd_card::benchReads(Serial);
                 break;
             case 'C':  // create HDDSYNTH.INI with the defaults, if it isn't there
@@ -788,6 +792,7 @@ void handleConsole() {
 #endif
             case 'b':
                 Serial.println("# rebooting to bootloader");
+                write_back_drive::flushNow();
                 Serial.flush();
                 delay(50);
                 rp2040.rebootToBootloader();

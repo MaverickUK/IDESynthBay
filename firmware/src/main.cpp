@@ -23,6 +23,7 @@
 
 #include "board.h"
 #include "psram.h"
+#include "write_back_drive.h"
 #include "bus_sample.h"
 #include "config.h"
 #include "core1_ram.h"
@@ -1428,6 +1429,7 @@ __attribute__((noinline)) static void housekeeping(uint32_t now_us) {
 #else
     (void)now_us;
 #endif
+    write_back_drive::service();  // write_back = on: a run of cached writes to the card, when it's time
     psram::service();  // a chunk of the PSRAM test, when `Q` has it running
     handleConsole();
 }

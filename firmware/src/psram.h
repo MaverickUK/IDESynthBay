@@ -5,7 +5,8 @@
 // It sits behind the same QSPI interface and cache as the flash, so it stalls
 // like flash: core 1 never touches it, and nothing the bus waits on reads it.
 //
-// For now only a pattern test (console `Q`): no data lives in it yet.
+// A pattern test (console `Q`), and with `write_back = on` the write-back
+// cache's sectors (write_back_drive.h).
 #pragma once
 
 #include <cstddef>
@@ -35,6 +36,14 @@ void toggleTest();
 // From housekeeping(): one chunk of the test, if it's running. About 4 KB,
 // tens of microseconds, so the drive's fetches are served between.
 void service();
+
+// The chip's memory, uncached (no cache line allocated either, so reading
+// it never evicts the flash's code), for the write-back cache. nullptr if
+// there's none.
+volatile uint32_t* uncached();
+// Marks the chip as holding data (`by`, for messages): the pattern test,
+// which overwrites all of it, refuses to run from then on.
+void reserve(const char* by);
 
 // For `s`: psram, psram_test, psram_passes, psram_errors.
 void printStats();

@@ -58,6 +58,10 @@ Plain text, one setting per line as key = value. # starts a comment.
   write_behind = on      Acknowledge each written sector while storing it:
                          faster writes, but a power cut mid-store loses
                          that sector.
+  write_back = off       PCB rev 0.4: keep written sectors in the board's
+                         PSRAM and write them to the card a moment later.
+                         Faster writes, but a power cut before they're
+                         written (up to a second) loses them.
   read_ahead = on        Fetch the next sector while the computer reads
                          this one.
   activity_link = on     Tell an HDD Synth what the drive is doing.

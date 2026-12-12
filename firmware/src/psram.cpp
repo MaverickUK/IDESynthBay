@@ -39,6 +39,7 @@ constexpr uint32_t MAX_SCK_HZ = 109000000;
 constexpr uint8_t KGD_PASS = 0x5D;  // "known good die": the chip answered
 
 static size_t s_size = 0;
+static const char* s_reserved_by = nullptr;  // reserve(): data lives in it
 static uint8_t s_kgd = 0, s_eid = 0;
 static bool s_tried = false;
 
@@ -162,6 +163,7 @@ void begin() {
 }
 
 size_t size() { return s_size; }
+volatile uint32_t* uncached() { return s_size ? UNCACHED : nullptr; }
 uint8_t kgd() { return s_kgd; }
 uint8_t eid() { return s_eid; }
 
@@ -212,11 +214,20 @@ static void timeIt() {
                   w / 100, w % 100, r / 100, r % 100, c / 100, c % 100, sum == want ? "read back right" : "READ BACK WRONG");
 }
 
+void reserve(const char* by) {
+    s_reserved_by = by;
+    s_running = false;
+}
+
 void toggleTest() {
     char what[16];
     describe(what, sizeof what);
     if (!s_size) {
         Serial.printf("PSRAM %s: no test (kgd=%02x eid=%02x)\n", what, s_kgd, s_eid);
+        return;
+    }
+    if (s_reserved_by && !s_running) {
+        Serial.printf("PSRAM %s holds %s: no pattern test (it would overwrite it)\n", what, s_reserved_by);
         return;
     }
     if (s_running) {

@@ -23,6 +23,14 @@ public:
         (void)words;
         return false;
     }
+    // Writes `n` consecutive sectors from `words` (n * 256 of them). The
+    // write-back cache (write_back.h) drains through it; a source that can
+    // write a run in one go (an image on the card) overrides it.
+    virtual bool writeRun(uint32_t lba, uint32_t n, const uint16_t* words) {
+        for (uint32_t i = 0; i < n; ++i)
+            if (!write(lba + i, words + size_t(i) * 256)) return false;
+        return true;
+    }
     // Makes everything written so far permanent (FLUSH CACHE). Returns false
     // if it couldn't. Nothing to do for a source without a cache.
     virtual bool flush() { return true; }
@@ -158,6 +166,12 @@ public:
     CORE0_RAM bool write(uint32_t lba, const uint16_t words[256]) override {
         if (lba >= sectors()) return false;
         return file_.writeAt(uint64_t(lba) * gen_disk::SECTOR_BYTES, words, gen_disk::SECTOR_BYTES);
+    }
+
+    // One write of the whole run: the card takes it as one multi-sector write.
+    bool writeRun(uint32_t lba, uint32_t n, const uint16_t* words) override {
+        if (lba >= sectors() || n > sectors() - lba) return false;
+        return file_.writeAt(uint64_t(lba) * gen_disk::SECTOR_BYTES, words, size_t(n) * gen_disk::SECTOR_BYTES);
     }
 
     bool flush() override { return file_.sync(); }
