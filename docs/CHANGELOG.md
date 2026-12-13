@@ -4,6 +4,29 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.4] - 2026-12-13 (branch `async-card-writes`)
+
+The write-back cache drains without waiting for the card, so the card's stalls no longer reach a host writing at a retro PC's pace ([docs/write-back.md](write-back.md)).
+
+### Changed
+- **The cache drains a sector at a time, only while the card is ready.** It writes up to 32 a housekeeping call, each only if `BlockSource::writeReady()` says the card can take it now. Over SDIO that means DAT0 going high within 1 ms: the driver waits for a busy card at the start of the next write, not after each. In a stall it stops until the next call, and the host's writes go on into the cache. FLUSH CACHE still writes runs and waits stalls out. `s`: `wb_busy` (drains stopped by a busy card) in place of `wb_runs`.
+- Tried in dev.3 and undone: draining up to 8 sectors a call while the host was busy, once the cache was half full. It didn't help at 6 MB/s and cut the RAM cache's bursts to 10.3 MB/s.
+- `scripts/write_back_bench.py` takes `WB_PACES` (e.g. `3,6`) for the paced writes.
+
+### Tested
+On rev 0.4, `HDDBENCH.IMG`, multiword DMA through the JMicron, unique data read back and checked, no card errors:
+
+| | Cache off | RAM, 208 KB | PSRAM, 2 MB |
+|---|---|---|---|
+| 64 KB writes at 3 MB/s: over 20 ms (of 384) | 10 | **0** (two runs) | **0** |
+| At 3 MB/s: worst | 74.4 ms | **6.6-7.9** | **6.8** |
+| At 6 MB/s: over 20 ms | 7 | 21 | 14 |
+| 192 KB bursts | 8.67 MB/s | 13.21-13.27 | 13.18 |
+| 28 MB copy | 8.18 MB/s | 7.81-7.90 | 8.50 |
+
+- At 6 MB/s any cache does worse than none: core 0 does every copy and feeds the card itself, and the PSRAM's copies cost the most. The PSRAM isn't worth fitting for a write cache.
+- Native tests 23,338 checks, 0 failures (3 new); all three builds; the layout unchanged.
+
 ## [0.37.0-dev.1] - 2026-12-12 (`main`)
 
 PCB rev 0.4's firmware merged into `main` from branch `ram-cache`, which holds `rev04-firmware`, `psram` and `psram-cache` (their entries follow): the board's new lines (`board.*`: DASP#, the card's power switch, PDIAG#, CSEL), the PSRAM and its pattern test (`Q`), and the write-back cache (`write_back`, off by default; [write-back.md](write-back.md)). The platform and Arduino-Pico pins were already on `main`. The version is 0.37.0-dev.1 until a release.

@@ -17,6 +17,7 @@ struct MemDisk : BlockSource {
     std::vector<uint16_t> data;
     uint32_t n;
     bool refuse = false;
+    bool busy = false;  // writeReady() false: a stall
     uint32_t single_writes = 0, flushes = 0;
     std::vector<std::pair<uint32_t, uint32_t>> runs;  // (lba, count) per writeRun
 
@@ -43,6 +44,7 @@ struct MemDisk : BlockSource {
         ++flushes;
         return !refuse;
     }
+    bool writeReady() override { return !busy; }
     uint16_t tag(uint32_t lba) const { return data[size_t(lba) * 256]; }
 };
 
@@ -149,7 +151,55 @@ TEST(test_wb_no_age_drain_while_streaming_past_a_full_cache) {
     CHECK_EQ(r.wb.cachedNow(), 4u);
     r.get(5);  // the stream stops; the host only reads
     CHECK(r.wb.service(2001));  // old, and not streaming now
-    CHECK_EQ(r.wb.written(), 1u);
+    CHECK_EQ(r.wb.written(), 4u);
+}
+
+TEST(test_wb_drains_a_bounded_number_per_call) {
+    write_back::Policy p;
+    p.drain_sectors = 5;
+    Rig r(1000, 64, 32, p);
+    r.wb.service(0);
+    for (uint32_t i = 0; i < 12; ++i) r.put(100 + i, uint16_t(i + 1));
+    r.wb.service(1);
+    CHECK(r.wb.service(10));
+    CHECK_EQ(r.wb.written(), 5u);  // oldest first
+    CHECK_EQ(r.disk.tag(104), 5);
+    CHECK_EQ(r.disk.tag(105), 0);
+    CHECK(r.wb.service(11));
+    CHECK(r.wb.service(12));
+    CHECK_EQ(r.wb.cachedNow(), 0u);
+    CHECK(!r.wb.service(13));
+}
+
+TEST(test_wb_stops_draining_while_the_disk_is_busy) {
+    Rig r(1000, 64);
+    r.wb.service(0);
+    for (uint32_t i = 0; i < 10; ++i) r.put(200 + i, uint16_t(i + 1));
+    r.wb.service(1);
+    r.disk.busy = true;  // a stall
+    CHECK(!r.wb.service(10));
+    CHECK_EQ(r.wb.written(), 0u);
+    CHECK_EQ(r.wb.busy(), 1u);
+    CHECK(!r.wb.failing());  // busy isn't an error
+    CHECK(r.put(300, 77));  // the host's writes go on into the cache
+    CHECK_EQ(r.get(300), 77);
+    r.wb.service(11);
+    r.disk.busy = false;
+    CHECK(r.wb.service(20));
+    CHECK_EQ(r.wb.cachedNow(), 0u);
+    for (uint32_t i = 0; i < 10; ++i) CHECK_EQ(r.disk.tag(200 + i), uint16_t(i + 1));
+    CHECK_EQ(r.disk.tag(300), 77);
+}
+
+TEST(test_wb_flush_waits_out_a_busy_disk) {
+    // flush() must empty the cache whatever writeReady says: the disk
+    // itself waits (as the card's driver does).
+    Rig r(1000, 16);
+    r.put(1, 1);
+    r.put(2, 2);
+    r.disk.busy = true;
+    CHECK(r.wb.flush());
+    CHECK_EQ(r.disk.tag(2), 2);
 }
 
 TEST(test_wb_merges_consecutive_sectors_into_runs) {
@@ -298,7 +348,9 @@ TEST(test_wb_random_against_a_model) {
                 if (r.get(lba) != want) ok = false;
             } else if (op < 98) {
                 now += rng() % 20;
+                r.disk.busy = rng() % 4 == 0;
                 r.wb.service(now);
+                r.disk.busy = false;
             } else {
                 r.wb.drainRun();
             }
@@ -325,6 +377,9 @@ void runWriteBackTests() {
     RUN(test_wb_drains_when_quiet);
     RUN(test_wb_drains_on_age_while_busy);
     RUN(test_wb_no_age_drain_while_streaming_past_a_full_cache);
+    RUN(test_wb_drains_a_bounded_number_per_call);
+    RUN(test_wb_stops_draining_while_the_disk_is_busy);
+    RUN(test_wb_flush_waits_out_a_busy_disk);
     RUN(test_wb_merges_consecutive_sectors_into_runs);
     RUN(test_wb_full_cache_writes_through);
     RUN(test_wb_ring_wraps_and_runs_stop_at_the_wrap);

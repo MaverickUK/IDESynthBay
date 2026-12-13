@@ -1,22 +1,17 @@
 # Write-back cache: design and findings
 
-Branch `ram-cache` (0.35.3-wb.5, from `psram-cache`). Measured on 12 Dec 2026 on the first rev 0.4 board. The setting is `write_back = on` in `HDDSYNTH.INI`, **off by default**. The code is `firmware/src/write_back.h` (pure C++, host-tested in `test/native/test_write_back.cpp`) and `firmware/src/write_back_drive.*` (the drive's side).
+On `main` since 0.37.0-dev.1; draining that doesn't wait for the card is 0.37.0-dev.4 (branch `async-card-writes`). Measured on 12-13 Dec 2026 on the first rev 0.4 board. The setting is `write_back = on` in `HDDSYNTH.INI`, **off by default**. The code is `firmware/src/write_back.h` (pure C++, host-tested in `test/native/test_write_back.cpp`) and `firmware/src/write_back_drive.*` (the drive's side).
 
 ## Summary
 
-- **Is the PSRAM worth fitting for a write cache? Not on today's evidence.** A cache in the RP2350's own RAM (208 KB) measured the same as the 2 MB one in the PSRAM on every test (table below).
-- **What a cache gains.**
-  - **Bursts** up to the cache's size are written at the bus's speed: 13.1-13.5 MB/s by DMA through the USB adapter, against 8.6 without.
-  - **Writes at a retro PC's steady pace** (3 MB/s) take 4.9 ms each at the median instead of 7.5, and the worst waits are shorter (42-47 ms against 72.5).
-- **What a cache doesn't gain.**
-  - **Long copies** run at the card's speed, about 8 MB/s, cache or not. No cache can beat the card over a copy bigger than itself.
-  - **Retro PCs' throughput:** the Evesham writes 2.0-3.6 MB/s, below the card's 8, so the card was never what limited it.
-- **What would make the PSRAM pay: card writes that don't block.** The card's occasional stalls (30-110 ms) still reach the host with any cache. The SDIO driver waits for each write to finish on core 0, so a stall in the middle of a drain holds up the host's next write however much room the cache has. With writes that don't block, the cache could keep taking the host's writes during a stall:
-  - at 3 MB/s, a 100 ms stall is 300 KB, more than the RAM cache's 208 KB;
-  - at 13.5 MB/s (DMA through the adapter) it's 1.35 MB.
-
-  Then size starts to matter, and 2 MB would cover what 208 KB can't. That's a driver change not yet tried.
-- **Suggested for the next board:** keep the PSRAM's footprint, but leave the part off unless something needs it (writes that don't block, or the HDD Synth's samples when its code merges in). The firmware already copes with no chip (`psram=none`).
+- **Is the PSRAM worth fitting for a write cache? No.** A cache in the RP2350's own RAM (208 KB) did as well as 2 MB in the PSRAM on every test. That held with draining that waits for the card (12 Dec) and with draining that doesn't (13 Dec). Neither size helped a fast host; that's limited by core 0's time, and the PSRAM's slower copies use more of it.
+- **What the cache in RAM gains (0.37.0-dev.4, draining that doesn't wait for the card):**
+  - **The card's stalls are hidden from a host writing at a retro PC's pace.** At 3 MB/s, every 64 KB write took under 8 ms, against 10 over 20 ms (worst 74 ms) with no cache. The card stalled about 200-300 times a run, and the host never saw it.
+  - **Bursts** up to the cache's size go at the bus's speed: 13.2-13.5 MB/s by DMA through the USB adapter, against 8.7 without.
+- **What it doesn't gain:**
+  - **Long copies** run at the card's speed, about 8 MB/s, cache or not.
+  - **Hosts writing near the card's speed** (6 MB/s steady) see more slow writes with any cache than without (14-21 over 20 ms, against 7). Core 0 copies each sector in and out of the cache and feeds the card itself (the SDIO driver uses no DMA), and at that pace the copies use up the time the card needs. Retro PCs write well below it: the Evesham 2.0-3.6 MB/s.
+- **Suggested for the next board:** keep the PSRAM's footprint, but leave the part off unless something else needs it (the HDD Synth's samples when its code merges in). The firmware copes with no chip (`psram=none`). The cache in RAM works on rev 0.3 boards too.
 
 ## Why a write cache
 
@@ -40,16 +35,16 @@ That trade-off is the owner's to decide ([pcb-bom.md](pcb-bom.md), open question
 - **Write:** the sector goes into a free slot and is acknowledged at once. A sector written again while it's still cached is overwritten in its slot.
 - **Read:** the cache is checked first, so the host always reads what it wrote. The cache holds only sectors not yet on the card; it is not a read cache.
 - **Order:** the slots are a ring in the order the sectors were first written. An index (a hash table, open addressing) finds a sector's slot by its LBA.
-- **Draining:** `housekeeping()` calls `service()` once a millisecond. It writes the oldest sector together with the sectors after it in the ring whose LBAs follow on (up to 32), as one card write (`BlockSource::writeRun`, which `ImageDisk` makes one `writeAt`). It drains when:
+- **Draining:** `housekeeping()` calls `service()` once a millisecond. It writes the oldest sectors one at a time, up to 32 a call, each only if the card can take it now (`BlockSource::writeReady`). Over SDIO that means DAT0 goes high within 1 ms. The driver returns once the card has taken a sector and waits for it to finish at the start of the next write, so a normal write's busy time (tens of µs) passes, while a stall (30-110 ms) stops the drain until the next call. Meanwhile the host's writes go on into the cache. Consecutive sectors keep the card's multi-block write open, so writing one at a time costs the card nothing. It drains when:
   - the host has neither read nor written for 3 ms, which is a gap between its commands; or
   - the oldest cached write is 1 s old, so a host that never pauses still has its writes on the card within about a second. The exception is a host streaming past a full cache (below): then only a pause drains it.
 - **A full cache:** a write that finds it full goes straight to the card, as with no cache. That's safe because the sector isn't cached, so no older copy of it is waiting. During a long copy the cache therefore holds the first part of the copy until the host pauses, which can be longer than a second.
-- **FLUSH CACHE** writes everything cached, then syncs the file. So does every write when the host has turned the drive's write cache off (SET FEATURES 82h), because that makes every write carry the flush flag.
+- **FLUSH CACHE** writes everything cached in runs of up to 32 (`BlockSource::writeRun`), waiting out any stall, then syncs the file. So does every write when the host has turned the drive's write cache off (SET FEATURES 82h), because that makes every write carry the flush flag.
 - **The firmware's own restarts** (`!`, `J`, `T`, `P`, `b`, and the restart after a card is put back) flush first. Console `G` flushes too, since it writes the bench image directly. Each prints `WRITEBACK flushed N sectors in M ms`, or `WRITEBACK LOST N sectors` if the card refuses them.
 - **Card errors:** a run the card refuses stays cached and is tried again every 500 ms, and reads still find it. `WRITEBACK card refused lba=...` is printed when that starts, and `WRITEBACK card takes writes again` when it ends. If the cache is full and the card refuses, the new write goes straight to the card and the host sees the error.
 - **A different card put in:** `media_watch` fails every write to a changed card, so cached sectors are never written onto another card. They are lost at the next restart.
 
-### How the design got there (wb.1 to wb.5)
+### How the design got there (wb.1 to 0.37.0-dev.4)
 
 Each step was found by measuring the one before:
 
@@ -60,6 +55,9 @@ Each step was found by measuring the one before:
 | wb.3 | No drain by age while the host streams past a full cache | Each run drained by age broke into the card's sequential writing. Long copies 8.0-8.1 MB/s, the same as without the cache |
 | wb.4 | The cache in RAM by default; `write_back_psram = on` for the PSRAM | To see whether the PSRAM's size is worth its cost |
 | wb.5 | Drain after 3 ms with no reads or writes, not 50 | A host writing at a steady pace (64 KB every 22 ms) never left 50 ms, so the cache filled once and then every write went to the card. Median paced write 7.5 to 4.9 ms |
+| 0.37.0-dev.2 | Drain a sector at a time, only while the card is ready (DAT0 high) | A stall in the middle of a drain held core 0, and so the host's next write. At 3 MB/s: 0 writes over 10 ms, against 6 over 20 ms |
+| 0.37.0-dev.3 | Also drain up to 8 sectors a call while the host is busy, once the cache is half full | To keep up at 6 MB/s. It didn't (17 over 20 ms either way), and it cost RAM's bursts (10.3 MB/s against 13.2): undone |
+| 0.37.0-dev.4 | dev.2's draining again | |
 
 ## Sizes and settings
 
@@ -79,15 +77,35 @@ Each step was found by measuring the one before:
 | `wb_rewrites` | Writes to a sector that was still cached |
 | `wb_hits` | Reads answered from the cache |
 | `wb_written` | Sectors written to the card |
-| `wb_runs` | The card writes they took |
+| `wb_busy` | Times draining stopped because the card was busy (a stall) |
 | `wb_through` | Writes sent straight to the card because the cache was full |
 | `wb_errors` | Runs the card refused |
 
-## Measurements (12 Dec 2026)
+## Measurements (12-13 Dec 2026)
 
 All on rev 0.4, `HDDBENCH.IMG` (the scratch image), multiword DMA 2 through the JMicron on the Mac. Every write was unique data, read back and checked afterwards; all read back right, with no card errors or card losses. The first write after each replug is slow on this rig whatever the firmware (about 0.75 MB/s), so each run starts with a throwaway write.
 
-### RAM against PSRAM against none (wb.5)
+### Draining that doesn't wait for the card (0.37.0-dev.2 to dev.4, 13 Dec)
+
+The same script, with the paced writes at 3 and 6 MB/s (`WB_PACES=3,6`). One run each unless two are given.
+
+| | Cache off | RAM, 208 KB | PSRAM, 2 MB |
+|---|---|---|---|
+| 192 KB bursts, median | 8.67 MB/s | **13.21-13.27** | **13.18** |
+| 3 MB/s: median | 7.5 ms | **4.8-4.9** | **4.9** |
+| 3 MB/s: worst | 74.4 ms | **6.6-7.9** | **6.8** |
+| 3 MB/s: over 10 ms / over 20 ms (of 384) | 10 / 10 | **0 / 0** | **0 / 0** |
+| 6 MB/s: median | 7.4 ms | 7.7 | 7.4 |
+| 6 MB/s: worst | 70.4 ms | 61.1 | 133.9 |
+| 6 MB/s: over 10 ms / over 20 ms | 8 / 7 | 73 / 21 | 50 / 14 |
+| 28 MB copy | 8.18 MB/s | 7.81-7.90 | 8.50 |
+| Drains stopped by a busy card (`wb_busy`) | | 191 (3 MB/s only), 507 | 342 |
+
+- **At 3 MB/s the stalls are gone** with either cache, and the median write takes the bus's time, not the card's.
+- **At 6 MB/s any cache fills and does worse than none.** Its median of 7.4-7.7 ms is the card's speed: the writes go straight through. Core 0 handles every sector serially: taking it from the host, copying it into the cache, copying it out, and feeding it to the card (the driver writes the PIO's FIFO from the CPU). The PSRAM's copies, at about 30 MB/s uncached, cost about 4 ms per 64 KB; with the card's 7.5 ms that's more than the 10.9 ms between a 6 MB/s host's writes. Draining while the host was busy (dev.3) didn't change it (PSRAM 17 over 20 ms, RAM 17).
+- What would change it: the card fed by DMA, so core 0 is free while a sector goes out, and copies by DMA. That's a driver change with nothing on a retro PC to gain, which writes at half that pace.
+
+### RAM against PSRAM against none (wb.5, draining that waits for the card)
 
 From `firmware/scripts/write_back_bench.py`, which runs, in order:
 - ten 192 KB bursts, 0.5 s apart;
@@ -128,10 +146,11 @@ Core 1's code hasn't moved. Core 0's RAM block is 360 bytes longer (the cache's 
 
 ## Tests
 
-- **Native tests (13):**
+- **Native tests (16):**
   - read-your-writes and rewrites;
   - draining on a pause and on age, but not by age while streaming past a full cache;
   - a full cache written through;
+  - draining bounded per call, stopped while the disk is busy, and a flush that waits a busy disk out;
   - runs merged, and cut at the ring's wrap;
   - refused runs kept and retried, and refusal with a full cache;
   - writes past the end;
@@ -141,11 +160,10 @@ Core 1's code hasn't moved. Core 0's RAM block is 360 bytes longer (the cache's 
 
 ## Still to do
 
-1. **Writes that don't block:** start a card write and return, then check `isBusy()` from `housekeeping()` while the cache keeps taking the host's writes. This is what would hide the card's stalls, and where the PSRAM's size would count. It's a change to the SDIO driver (`sdio_card.cpp`) and to how `ImageDisk` writes through SdFat. Measure the paced test again after it.
-2. **A card soak with the cache on**, RAM first.
-3. **Power loss:** decide before any default changes.
-4. **A retro PC:** the Evesham with `write_back = on` (RAM), to see whether Windows 98's writes feel the difference.
-5. **Possibly:**
-   - drain in smaller steps while the host is busy (a 32-sector run takes the card about 2 ms, during which core 0 serves no fetches);
+1. **A card soak with the cache on**, in RAM.
+2. **Power loss:** decide before any default changes.
+3. **A retro PC:** the Evesham with `write_back = on`, to see whether Windows 98's writes feel the difference.
+4. **Possibly:**
+   - the card fed by DMA (frees core 0 during writes, for faster hosts and maybe more);
    - a time limit on how long the start of a long copy can wait;
    - the cache for device 1.

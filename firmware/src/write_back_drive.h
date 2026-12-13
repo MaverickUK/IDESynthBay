@@ -32,7 +32,7 @@ void service();
 void flushNow();
 
 // For `s`: write_back, wb_where, wb_slots, wb_dirty, wb_max, wb_cached, wb_rewrites, wb_hits,
-// wb_written, wb_runs, wb_through, wb_errors.
+// wb_written, wb_busy, wb_through, wb_errors.
 void printStats();
 
 }  // namespace write_back_drive

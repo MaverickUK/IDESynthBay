@@ -771,6 +771,21 @@ public:
     bool sync() override {
         return attempt([] { return s_image.sync(); });
     }
+    // Over SDIO the card holds DAT0 low while it's busy with the last write
+    // (the driver waits for it at the start of the next, not after each).
+    // A normal write's busy time is tens of microseconds; a stall is tens of
+    // milliseconds: wait up to READY_WAIT_US. Over SPI (or with the card's
+    // PIO block lent out) always ready, as before.
+    bool writeReady() override {
+#if SD_SDIO
+        if (!s_on_sdio || s_parked) return true;
+        uint32_t start = time_us_32();
+        while (!gpio_get(cfg::PIN_SD_DAT0))
+            if (time_us_32() - start >= READY_WAIT_US) return false;
+#endif
+        return true;
+    }
+    static constexpr uint32_t READY_WAIT_US = 1000;
 };
 static SdImageFile s_image_file;
 

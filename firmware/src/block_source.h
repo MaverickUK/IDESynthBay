@@ -34,6 +34,10 @@ public:
     // Makes everything written so far permanent (FLUSH CACHE). Returns false
     // if it couldn't. Nothing to do for a source without a cache.
     virtual bool flush() { return true; }
+    // Whether a write now would start without waiting: false while the card
+    // is busy with the last one (a stall). The write-back cache drains only
+    // when it's true, so the host's writes go on into the cache meanwhile.
+    virtual bool writeReady() { return true; }
 };
 
 // Slice 3: content computed from the LBA (gen_disk.h). No storage needed.
@@ -147,6 +151,7 @@ public:
     virtual bool readAt(uint64_t offset, void* data, size_t bytes) = 0;
     virtual bool writeAt(uint64_t offset, const void* data, size_t bytes) = 0;
     virtual bool sync() { return true; }  // written data onto the medium
+    virtual bool writeReady() { return true; }  // see BlockSource::writeReady
 };
 
 // Slice 5: the disk is an image file, sector n at byte n * 512. The file's
@@ -175,6 +180,7 @@ public:
     }
 
     bool flush() override { return file_.sync(); }
+    bool writeReady() override { return file_.writeReady(); }
 
 private:
     ImageFile& file_;

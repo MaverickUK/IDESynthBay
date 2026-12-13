@@ -13,11 +13,12 @@
 // later than it would have). An index from LBA to slot (open addressing,
 // linear probing) finds them.
 //
-// Draining (drainRun) writes the run starting at the head: the slots after it
-// whose LBAs follow on, up to the staging buffer's size, in one call to the
-// disk's writeRun. When it happens is the caller's: service() on a quiet host
-// or an old head, flush() for all of it. A write that finds the cache full
-// goes straight to the disk.
+// service() (on a quiet host or an old head) drains a sector at a time while
+// the disk says it can take one without waiting (writeReady), so a stall
+// never holds core 0. flush() writes runs (drainRun: the head and the slots
+// after it whose LBAs follow on, up to the staging buffer's size, in one call
+// to the disk's writeRun), waiting as long as it takes. A write that finds
+// the cache full goes straight to the disk.
 #pragma once
 
 #include <cstddef>
@@ -45,6 +46,14 @@ struct Policy {
     // filled once and then every write went to the card (12 Dec 2026). A
     // long copy's gaps (about 0.6 ms between commands) stay under it.
     uint32_t quiet_ms = 3;
+    // Sectors written to the disk per service() call at most (32: about 2 ms
+    // of the card's time, during which core 0 serves no fetches).
+    uint32_t drain_sectors = 32;
+    // Only in the host's pauses (or by age). Tried in 0.37.0-dev.3 and
+    // undone: draining up to 8 sectors a call while the host was busy, once
+    // half full. It didn't help at 6 MB/s (core 0's time, not the drain
+    // rule, is the limit there: docs/write-back.md) and cost RAM's bursts
+    // (192 KB at 10.3 MB/s, against 13.2).
     uint32_t max_age_ms = 1000; // or the oldest cached write is this old
 };
 
@@ -143,9 +152,40 @@ public:
         bool quiet = uint32_t(now_ms - last_access_ms_) >= policy_.quiet_ms;
         bool old = !streaming && uint32_t(now_ms - mem_.slot_ms[head_]) >= policy_.max_age_ms;
         if (!quiet && !old) return false;
+        const uint32_t most = policy_.drain_sectors;
         // After a refusal, try again only now and then: the card may be out.
         if (failing_ && uint32_t(now_ms - last_failure_ms_) < RETRY_MS) return false;
-        drainRun();
+        // A sector at a time, while the disk can take one without waiting:
+        // in a stall, nothing here waits on it, so the host's writes go on
+        // into the cache (wb.5 drained a run at a time and waited out any
+        // stall in the middle, holding the host's next write up behind it).
+        // Consecutive sectors keep the card's multi-block write open, so
+        // this costs the card nothing against one write of the run.
+        uint32_t n = 0;
+        while (count_ && n < most) {
+            if (!base_.writeReady()) {
+                ++busy_;
+                break;
+            }
+            if (!drainOne()) return true;
+            ++n;
+        }
+        return n > 0;
+    }
+
+    // Writes the oldest cached sector to the disk. False if it refused.
+    bool drainOne() {
+        const uint32_t lba = mem_.slot_lba[head_];
+        store_.get(head_, mem_.staging);
+        if (!base_.write(lba, mem_.staging)) {
+            noteFailure(lba);
+            return false;
+        }
+        failing_ = false;
+        remove(lba);
+        head_ = (head_ + 1) % mem_.slots;
+        --count_;
+        ++written_;
         return true;
     }
 
@@ -163,10 +203,7 @@ public:
             ++n;
         }
         if (!base_.writeRun(lba0, n, mem_.staging)) {
-            ++errors_;
-            if (!failing_) first_error_lba_ = lba0;
-            failing_ = true;
-            last_failure_ms_ = now_ms_;
+            noteFailure(lba0);
             return false;
         }
         failing_ = false;
@@ -186,7 +223,8 @@ public:
     uint32_t rewrites() const { return rewrites_; }     // writes to a sector still cached
     uint32_t readHits() const { return read_hits_; }    // reads answered from the cache
     uint32_t written() const { return written_; }       // sectors written to the disk
-    uint32_t runs() const { return runs_; }             // in this many writes
+    uint32_t runs() const { return runs_; }             // runs written by flush()
+    uint32_t busy() const { return busy_; }             // drains stopped: the disk was busy (a stall)
     uint32_t errors() const { return errors_; }         // runs the disk refused
     uint32_t throughWrites() const { return through_; } // written straight to the disk: the cache was full
     bool failing() const { return failing_; }
@@ -233,6 +271,13 @@ private:
         mem_.index[hole] = 0;
     }
 
+    void noteFailure(uint32_t lba) {
+        ++errors_;
+        if (!failing_) first_error_lba_ = lba;
+        failing_ = true;
+        last_failure_ms_ = now_ms_;
+    }
+
     // No room: this sector straight to the disk (it isn't cached, so nothing
     // older of it can be overtaken).
     CORE0_RAM bool writeThrough(uint32_t lba, const uint16_t words[256]) {
@@ -251,7 +296,7 @@ private:
     bool failing_ = false;
     uint32_t last_failure_ms_ = 0, first_error_lba_ = 0;
     uint32_t max_count_ = 0, cached_ = 0, rewrites_ = 0, read_hits_ = 0, written_ = 0, runs_ = 0;
-    uint32_t errors_ = 0, through_ = 0, seen_through_ = 0;
+    uint32_t errors_ = 0, through_ = 0, seen_through_ = 0, busy_ = 0;
 };
 
 }  // namespace write_back
