@@ -73,7 +73,7 @@ What ATA asks of two devices on one cable:
 
 The plan:
 - A setting, e.g. `share = on` (or `device = 0|1|csel`), with the default unchanged: answering for both devices is what every proven set-up uses.
-- **Firmware design first, in a document**, as [one-build-per-board.md](one-build-per-board.md) was: which bus programs can leave the other device's reads alone (`ide_bus` decides per access on core 1; early answers and the data lane answer in PIO before core 1 sees the Device register, so they may not be able to share at all; the register table neither), what it costs core 1 per access, and the handshake on core 0 or core 1.
+- **Firmware design first, in a document**, as [one-build-per-board.md](one-build-per-board.md) was (**written 13 Dec: [cable-sharing.md](cable-sharing.md)**; the data lane and early answers can share after all, the register table can't, and IORDY held at the other drive's chip selects is the main cost): which bus programs can leave the other device's reads alone (`ide_bus` decides per access on core 1; early answers and the data lane answer in PIO before core 1 sees the Device register, so they may not be able to share at all; the register table neither), what it costs core 1 per access, and the handshake on core 0 or core 1.
 - Simulation first (`pio_sim`, the host models), then the rig, then a retro PC with a real drive as device 0 and our CD-ROM as device 1, and the other way round.
 - **Done when:** the Evesham (or the Pentium 200) boots from its own disk with our CD-ROM as device 1 on the same cable, Doom runs from the CD, and the observer and `iordy_ignored` are clean; no change to speeds with sharing off.
 
