@@ -44,7 +44,7 @@ static uint32_t s_drive_for[32];
 // never looked at per read: with sharing off the read path is as it was.
 bool sharing_on = false;
 static bool s_external_shown = false;  // s_drive_for is all zeros
-static void fillDriveFor(bool external) {
+__attribute__((always_inline)) static inline void fillDriveFor(bool external) {
     for (unsigned i = 0; i < 32; ++i)
         s_drive_for[i] = external || s_reg_for[i] == ata::Reg::None ? 0 : DRIVE_DD;
     s_external_shown = external;
@@ -808,7 +808,18 @@ void setSharing(bool on) { sharing_on = on; }
 template <class Dev>
 __attribute__((always_inline)) static inline void syncSharingT(Dev& dev) {
     const bool external = dev.externalSelected();
-    if (external != s_external_shown) fillDriveFor(external);
+    if (external == s_external_shown) return;
+    fillDriveFor(external);
+    // The lane: once our block has been read, ide_data_in has already taken
+    // the spare word and waits for the next data read to drive it. That read
+    // would be the real drive's, so the two would meet on DD. Put it back at
+    // its start, its FIFO empty and IRQ 4 clear (the real drive's data reads
+    // then set IRQ 4, which laneStart clears before our next block).
+    // test_data_lane_sim.py's test_sharing_*. (A host that selects the real
+    // drive mid-block breaks ATA, which forbids a Device write while DRQ is
+    // set; the block is dropped then too, and the device's next command
+    // starts again.)
+    if (external && s_lane) laneStop();
 }
 CORE1_RAM_RARE __attribute__((noinline)) void syncSharing(ata::Device& dev) { syncSharingT(dev); }
 CORE1_RAM_RARE __attribute__((noinline)) void syncSharing(hdcd::Device& dev) { syncSharingT(dev); }

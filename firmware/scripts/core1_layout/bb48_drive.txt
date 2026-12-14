@@ -109,4 +109,4 @@ core0 block 200039e0-200050ec (5900 bytes)
 20004fba    54 write_back::Disk::find(unsigned long) const
 20004ff0    62 write_back::Disk::read(unsigned long, unsigned short*)
 2000502e   190 write_back::Disk::write(unsigned long, unsigned short const*)
-bss 2000da40
+bss 2000dbc0

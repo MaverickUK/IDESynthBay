@@ -4,6 +4,25 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.6] - 2026-12-14 (branch `cable-sharing`)
+
+Sharing the cable: a fault on the data lane found in simulation and fixed, and the handshake tried on the board.
+
+### Fixed
+- **The data lane on a shared cable** (`ide_bus::syncSharing`): once the host had read our block, `ide_data_in` held the DMA channel's spare word and waited for the next data read to drive it. On a shared cable that read is the real drive's, so both drives would have driven DD for its first word, once per switch between the drives. Core 1 now restarts `ide_data_in` when the real drive is selected. Only with sharing on.
+
+### Added
+- `S`'s sharing line gives `handshake_ms`: when device 1's reset handshake first asserted DASP#, in ms from power-on (device 0 looks for it about 450 ms after RESET#).
+- `test_data_lane_sim.py`: `test_sharing_foreign_data_reads_not_driven` (the fault, unfixed and fixed) and `test_sharing_back_to_ours_after_foreign_reads` (the real drive's data reads leave IRQ 4 set; our next block is still served from its first word).
+
+### Found
+- On the data lane the real drive's PIO data reads aren't held: `ide_bus_data` releases IORDY about 40 ns after the strobe without core 1 (under 200 ns in the simulation). Only its register accesses, and its data on `ide_bus` and early answers, wait for core 1.
+
+### Tested
+- Native tests: 23,452 checks, 0 failures. Simulation: 537 passed.
+- With sharing off, through the JMicron on the Mac, the test disk, multiword DMA 2: `-m speed` reads 6.51-6.52 MB/s (dev.5: 6.51-6.53), random 4 KB 833-863 IOPS, writes 13.23-13.38 MB/s; slices 3-4 passed; a 20-minute soak (seed 2853531544): 1,875 MB, 64,644 DMA commands, no mismatches, 3.2 million sectors checked on the cable, none bad. Core 1's code didn't move; `.bss` moved 384 bytes (the layout is recorded again).
+- On the board with `device0 = external` (no second drive): DASP# and PDIAG# asserted at start-up and released about 30 s later with no command. The handshake started 98 ms after a restart with the test disk, 108 ms with `HDDBENCH.IMG` from the card (warm restarts; a cold power-on not yet measured).
+
 ## [0.37.0-dev.5] - 2026-12-13 (branch `cable-sharing`)
 
 Sharing the cable with a real drive, steps 1-3 of [docs/cable-sharing.md](cable-sharing.md): the settings, the drive staying off the bus while the real drive is selected, and device 1's reset handshake. Host-tested only; not yet on a cable with a real drive.

@@ -71,6 +71,11 @@ extern std::atomic<bool> g_pio_planned;  // start-up only
 // disks' sizes and geometries, the modes offered, the bus program's switches.
 extern std::atomic<uint32_t> g_disk_sectors;
 extern std::atomic<bool> g_disk_chosen;  // set after g_disk_sectors: a CD-ROM with no disc has 0
+// When the reset handshake (device 1 beside a real device 0) first asserted
+// DASP#, in ms from power-on: device 0 looks for it about 450 ms after RESET#
+// (docs/cable-sharing.md). HANDSHAKE_NOT_STARTED until then, or without it.
+constexpr uint32_t HANDSHAKE_NOT_STARTED = 0xFFFFFFFFu;
+extern uint32_t g_handshake_ms;
 extern std::atomic<uint32_t> g_geometry;          // cylinders << 16 | heads << 8 | sectors, or 0 for auto
 extern std::atomic<uint32_t> g_device1_sectors;   // 0: no device 1
 extern std::atomic<uint32_t> g_device1_geometry;

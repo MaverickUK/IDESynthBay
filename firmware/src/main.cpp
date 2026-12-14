@@ -1145,6 +1145,7 @@ CORE1_RAM void loop1() {
 // releases, soft resets, our commands). From housekeeping, once a millisecond.
 static cable_handshake::Device1 g_handshake;
 static bool g_handshake_on = false;
+uint32_t g_handshake_ms = HANDSHAKE_NOT_STARTED;  // millis() at power-on's DASP#, for S
 
 static void serviceHandshake() {
     static bool started = false;
@@ -1156,7 +1157,8 @@ static void serviceHandshake() {
         if (!g_handshake_on) return;
         resets = g_reset_releases.load(std::memory_order_relaxed);
         starts = g_command_starts.load(std::memory_order_relaxed);
-        g_handshake.hardReset(millis());  // power-on (late, if the PC started first)
+        g_handshake_ms = millis();
+        g_handshake.hardReset(g_handshake_ms);  // power-on (late, if the PC started first)
     }
     if (!g_handshake_on) return;
     const uint32_t now = millis();

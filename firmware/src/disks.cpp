@@ -684,8 +684,10 @@ void printConfig() {
                            : g_sharing.self == 0 ? "disk0"
                            : g_sharing.self == 1 ? "disk1"
                                                  : "none";
-        Serial.printf("CONFIG sharing external=device%u ours=%s csel=%s\n", unsigned(g_sharing.external), ours,
+        Serial.printf("CONFIG sharing external=device%u ours=%s csel=%s", unsigned(g_sharing.external), ours,
                       csel < 0 ? "n/a" : csel ? "device1" : "device0");
+        if (g_handshake_ms == HANDSHAKE_NOT_STARTED) Serial.print(" handshake_ms=n/a\n");
+        else Serial.printf(" handshake_ms=%lu\n", (unsigned long)g_handshake_ms);
         // A cable-select cable that disagrees with the role (a plain cable grounds
         // CSEL at both ends, so it can't tell; only the warning, the settings rule)
         if (csel >= 0 && unsigned(csel) == g_sharing.external)

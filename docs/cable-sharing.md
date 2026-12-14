@@ -1,6 +1,6 @@
 # Sharing the cable with a real drive: a design
 
-**Status: steps 1-3 built, 13 Dec 2026 (0.37.0-dev.5, branch `cable-sharing`), host-tested only; not yet on a cable with a real drive.** See *Built so far* at the end. Plan item 4 in [rev04-plan.md](rev04-plan.md). It needs PCB rev 0.4, which wires DASP# (GPIO 32), PDIAG# (GPIO 33) and CSEL (GPIO 42).
+**Status: steps 1-3 built, 13-14 Dec 2026 (0.37.0-dev.5 and dev.6, branch `cable-sharing`), host-tested and tried on the rig without a second drive; not yet on a cable with a real drive.** See *Built so far* at the end. Plan item 4 in [rev04-plan.md](rev04-plan.md). It needs PCB rev 0.4, which wires DASP# (GPIO 32), PDIAG# (GPIO 33) and CSEL (GPIO 42).
 
 ## Why
 
@@ -44,7 +44,7 @@ The exact times below are from memory of the ATA standards' reset and diagnostic
 The plan guessed that early answers and the data lane might not be able to share at all, because they answer in PIO before core 1 sees the Device register. Reading them says otherwise:
 
 - **`ide_bus` and early answers:** core 1 supplies every register read's answer, mask and all. With the other device selected, it answers with no lines driven. Early answers ask for the answer at the chip select, but DEV was written by an earlier access, so core 1 already knows.
-- **The data lane** answers data reads without core 1. `ide_bus_data` raises PIO IRQ 4 and `ide_data_in` drives the next word only if it has one in its FIFO. It has words only during our own data-in block, which can only run while our device is selected. A data read for the other device then leaves IRQ 4 set with nothing waiting to drive. Core 1 restarts `ide_data_in` and clears IRQ 4 before each of our blocks, so a stale IRQ 4 can't put a word out at the wrong time. Register reads go to core 1, as in `ide_bus`. **To be checked in simulation**, but it looks safe.
+- **The data lane** answers data reads without core 1. `ide_bus_data` raises PIO IRQ 4 and `ide_data_in` drives the next word only if it has one in its FIFO. It has words only during our own data-in block, which can only run while our device is selected. A data read for the other device then leaves IRQ 4 set with nothing waiting to drive. Core 1 restarts `ide_data_in` and clears IRQ 4 before each of our blocks, so a stale IRQ 4 can't put a word out at the wrong time. Register reads go to core 1, as in `ide_bus`. **The simulation found a fault here (fixed in dev.6):** once the host has read our block, `ide_data_in` has already taken the spare word the DMA channel adds and waits for the next data read with it. That read would be the real drive's, so both would drive DD for its first word. Core 1 now restarts `ide_data_in` when the real drive is selected (`syncSharing`); `test_data_lane_sim.py`'s `test_sharing_*` hold it.
 - **The register table** answers from entries core 1 keeps, each with its own mask. Core 1 would have to rewrite all of them within 400 ns of a Device write. Its state machine D also paces the data register from a DMA-fed FIFO, and what it does on a data read with nothing queued isn't yet clear. **Leave it out:** sharing turns the table off, as a CD-ROM already does.
 - **`ide_dma`** only runs during our own DMA commands.
 
@@ -55,7 +55,8 @@ So sharing works on `ide_bus`, early answers and the data lane, and `bus = auto`
 Every program holds IORDY from the chip select until core 1 has answered. For the other drive's accesses that's pure delay:
 
 - **Register reads and writes:** a microsecond each at today's pace. A command's protocol has a handful, so it hardly matters.
-- **PIO data:** the other drive's PIO transfers are slowed to our pace. A PIO mode 4 drive (16.7 MB/s on the bus) would drop to roughly 1-2 MB/s. That matters for DOS, which uses PIO.
+- **PIO data on the data lane:** not held. `ide_bus_data` raises IRQ 4 and releases IORDY about 40 ns later, without core 1, whoever's word it is (the simulation shows the real drive's data reads waiting under 200 ns). So with the lane, the bus `bus = auto` settles on for PCI hosts, the real drive's PIO transfers keep their speed.
+- **PIO data on `ide_bus` and early answers:** the other drive's PIO transfers are slowed to our pace. A PIO mode 4 drive (16.7 MB/s on the bus) would drop to roughly 1-2 MB/s. That matters for DOS, which uses PIO.
 - **DMA data** uses DMACK#, not the chip selects, so it isn't held at all. Windows 98 with DMA would barely notice.
 
 Three ways to cut it, in order of effort:
@@ -172,7 +173,7 @@ Holding BSY for up to half a second after every reset is new for device 0. Today
 ## Open questions
 
 - **ATA's exact times:** DASP# and PDIAG# release, and device 0's BSY during the wait. Check them against ATA-5 or ATA-6's reset and diagnostic protocols.
-- **The data lane** with the other device's data reads, in simulation first.
+- ~~**The data lane** with the other device's data reads, in simulation first.~~ Done in dev.6: a fault found and fixed (*The bus programs*).
 - **How much the IORDY fast path saves** on a real PIO 4 drive, and whether that's enough.
 - **Whether the JMicron** enumerates a real device 0 and our device 1 together, and in which order after a replug.
 
@@ -185,7 +186,7 @@ Steps 1-3 of the order above, tested on the host only. Nothing has been on a cab
   - With `device0 = external`, an image named by `device1` is served as device 1, and a CD-ROM there stays device 1.
   - With nothing else named, the drive answers nothing, unless console `T` or `J` serves its disk as device 1 for the rig.
   - A folder can't be served alone. Both `external` turns sharing off, with a warning.
-  - `S` prints `CONFIG sharing external=deviceN ours=disk0|disk1|cdrom0|cdrom1|none csel=...`. It warns if CSEL says this drive is in the real drive's place (a plain cable always says device 0).
+  - `S` prints `CONFIG sharing external=deviceN ours=disk0|disk1|cdrom0|cdrom1|none csel=... handshake_ms=...`. With `device0 = external` and an image named by `device1`, `CONFIG file` shows it as `device0=`: inside, the image moves to the device 0 slot and is served as device 1. It warns if CSEL says this drive is in the real drive's place (a plain cable always says device 0).
 - **The device model:** `ata::Device::setExternal(self)` (self 0, 1 or `SELF_NONE`) and `hdcd::Device::setExternal()`. Each has `externalSelected()`.
   - With the real drive selected, nothing of ours runs a command (EXECUTE DEVICE DIAGNOSTIC still runs on both) or drives INTRQ. Task file writes are still latched.
   - Because a host may select the real drive while ours is busy, the selection follows Device writes even while BSY (the CD-ROM's too).
@@ -193,12 +194,14 @@ Steps 1-3 of the order above, tested on the host only. Nothing has been on a cab
 - **Core 1:** no check per read. With `ide_bus::setSharing(true)` (core 0 sets it before core 1 starts), core 1 rewrites its table of answer masks (`s_drive_for`) to all zeros while the real drive is selected, and back when ours is. It does this in `syncSharing()`, after a write, a command run or a reset, and only when sharing is on.
   - This covers `ide_bus`, early answers and the lane's register reads.
   - The register table is turned off with sharing, and the bus observer isn't started.
-  - There's no IORDY fast path yet: the real drive's accesses wait for core 1's normal answer (step 2's "fast path" is still open).
+  - There's no IORDY fast path yet: the real drive's register accesses, and its data reads on `ide_bus` and early answers, wait for core 1's normal answer (step 2's "fast path" is still open). On the data lane its data reads aren't held.
+  - **The lane (dev.6):** core 1 restarts `ide_data_in` when the real drive is selected, so the spare word it holds after our block can't go out on the real drive's first data read (above, *The bus programs*).
   - With sharing off, reads are as fast as before (6.51-6.53 MB/s against 6.44-6.45, [speed-log.md](speed-log.md)), once every `CORE1_RAM` function was aligned to 32 bytes. Without that, the new code moved the bus loop and DMA reads lost 2.5%.
 - **The handshake as device 1** (`cable_handshake.h`, core 0's `serviceHandshake()` once a millisecond): it runs only with `device0 = external` and something of ours as device 1.
   - Core 1 counts RESET# releases (`g_reset_releases`). The device counts soft resets, and `g_command_starts` counts our commands.
   - After RESET#: DASP# at once, and PDIAG# 1 ms later. Both are held until our first command, or 30 s and 31 s.
   - After SRST or a diagnostic: PDIAG# again.
   - DASP# is the activity light's otherwise (`board::setPdiag`, open drain as DASP#).
-  - At power-on the drive starts the handshake once core 0 has chosen its disk. If the PC released RESET# earlier than that, device 0 may already have looked for DASP# and found none (the boot time against device 0's 450 ms is still to be measured).
-- **Not done:** device 0 behind a real device 1 (BSY held while sampling DASP#/PDIAG#), keeping `iordy_timer`/`iordy_check`/`bus_timing`'s figures to our own accesses, the simulation of the lane's IRQ 4 with the other device's data reads, and the rig.
+  - At power-on the drive starts the handshake once core 0 has chosen its disk. If the PC released RESET# earlier than that, device 0 may already have looked for DASP# and found none. `S`'s sharing line gives `handshake_ms`, when that was, in ms from power-on (dev.6). On rev 0.4 (14 Dec): 98 ms after a restart with the test disk, 108 ms with an image from the card, both warm restarts; a cold power-on, with the card starting from off, is still to be measured, but has some 300 ms in hand.
+- **On the board, without a second drive** (dev.6, 14 Dec): with `device0 = external`, `p` showed DASP# and PDIAG# asserted after start-up and both released about 30 s later, with no command from the host. With sharing off, speeds, slices 3-4 and a 20-minute soak were as dev.5's.
+- **Not done:** device 0 behind a real device 1 (BSY held while sampling DASP#/PDIAG#), keeping `iordy_timer`/`iordy_check`/`bus_timing`'s figures to our own accesses, the IORDY fast path, and the rig with a real drive.

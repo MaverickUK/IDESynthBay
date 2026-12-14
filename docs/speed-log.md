@@ -316,6 +316,16 @@ Cable sharing ([cable-sharing.md](cable-sharing.md)) adds a few dozen bytes to `
 - Build A was faster than dev.4, so core 0's changes cost nothing. The layout is recorded for both drive builds after C.
 - Not measured: PIO, the data lane, the register table.
 
+## 0.37.0-dev.6: the lane's reset on a shared cable (14 Dec 2026)
+
+The fix runs only with sharing on, in core 1's rare code (`CORE1_RAM_RARE`); core 1's hard disk code didn't move, and `.bss` moved 384 bytes on. The same set-up as dev.5 (rev 0.4, the JMicron on the Mac, the test disk, multiword DMA 2, sharing off), the first run after the replug left out (7.71 MB/s):
+
+| Build | Sequential read, MB/s | ms per 64 KB in the drive | Random 4 KB, IOPS | Write, MB/s |
+|---|---|---|---|---|
+| 0.37.0-dev.6 | 6.51, 6.52, 6.51 | 9.7 | 833-863 | 13.23-13.38 |
+
+As dev.5 (6.51-6.53). The layout is recorded for both drive builds.
+
 ## Ceilings on this adapter
 
 A 64 KB sequential read, if our part took no longer than each mode's cycle time allows, with the adapter's 10.7 ms per command and ~70 µs per sector unchanged:
