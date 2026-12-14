@@ -42,7 +42,7 @@ void Device::offerDma(uint8_t mdma_mode, const IdentifyPatch& unit0, const Ident
 CORE1_RAM void Device::deviceWritten() {
     uint8_t unit = (device_ & DEV_DEV) ? 1 : 0;
     if (!has_device1_) {
-        absent_selected_ = unit == 1;
+        absent_selected_ = unit != self_;  // device 1 absent, or (sharing) the real drive
         return;
     }
     // Not mid-transfer: ATA forbids changing DEV then, and the command's
@@ -73,7 +73,7 @@ CORE1_RAM void Device::resetToSignature() {
     status_ = ST_DRDY | ST_DSC;
     // Both units set the signature, and device 0 is selected.
     unit_ = 0;
-    absent_selected_ = false;
+    absent_selected_ = !has_device1_ && self_ != 0;  // sharing as device 1: the real device 0 is selected
     units_[1].status = ST_DRDY | ST_DSC;
     units_[1].error = 0x01;
     units_[1].irq = false;
@@ -125,11 +125,18 @@ CORE1_RAM void Device::write(Reg reg, uint16_t value) {
         } else if (was_srst) {
             in_reset_ = false;
             resetToSignature();
+            soft_resets_.store(soft_resets_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
         }
         return;
     }
     // The host must not write the command block while BSY; ignore it if it does.
-    if (status_ & ST_BSY) return;
+    if (status_ & ST_BSY) {
+        // Sharing: the real drive's BSY is its own, and a host may select it
+        // while ours is busy (hdcd::Device keeps its selection for the same
+        // reason). Only the selection is kept, so we stop answering.
+        if (external_ && reg == Reg::Device) absent_selected_ = ((v & DEV_DEV) ? 1 : 0) != self_;
+        return;
+    }
 
     switch (reg) {
         case Reg::Data:
@@ -158,6 +165,7 @@ CORE1_RAM bool Device::acceptsCommand(uint8_t command) const {
     // commands for the absent device 1 are not ours to run, except EXECUTE
     // DEVICE DIAGNOSTIC, which both devices act on.
     if (status_ & ST_BSY) return false;
+    if (self_ == SELF_NONE) return false;  // no disk of ours on the cable (a real drive and our CD-ROM)
     return !absent_selected_ || command == CMD_EXECUTE_DEVICE_DIAGNOSTIC;
 }
 
@@ -246,6 +254,7 @@ CORE1_RAM void Device::startCommand(uint8_t command) {
             break;
         case CMD_EXECUTE_DEVICE_DIAGNOSTIC:
             resetToSignature();  // signature, error 01h, and an interrupt
+            soft_resets_.store(soft_resets_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
             irq_pending_ = true;
             ++commands_completed_;
             break;

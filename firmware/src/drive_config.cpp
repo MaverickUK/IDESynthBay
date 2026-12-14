@@ -493,6 +493,34 @@ const char* device0Disc(const Config& c) { return discFor(c, c.device0); }
 bool device1IsCdrom(const Config& c) { return namesCdrom(c.device1); }
 const char* device1Disc(const Config& c) { return discFor(c, c.device1); }
 
+bool isExternal(const char* name) { return equalsNoCase(Span{name, name + std::strlen(name)}, EXTERNAL); }
+
+Sharing share(Config& c) {
+    Sharing s;
+    const bool ext0 = isExternal(c.device0), ext1 = isExternal(c.device1);
+    if (ext0 && ext1) {
+        std::snprintf(c.device0, sizeof c.device0, "%s", DEFAULT_IMAGE);
+        c.device1[0] = 0;
+        s.note = "device0 and device1 can't both be external: neither is";
+        return s;
+    }
+    if (ext1) {
+        c.device1[0] = 0;
+        s.external = 1;
+        s.self = 0;
+        return s;
+    }
+    if (!ext0) return s;
+    s.external = 0;
+    s.self = Sharing::SILENT;
+    if (device1IsCdrom(c)) return s;  // the CD-ROM as device 1, no disk of ours
+    if (!hasDevice1(c)) return s;
+    std::snprintf(c.device0, sizeof c.device0, "%s", c.device1);
+    c.device1[0] = 0;
+    s.self = 1;
+    return s;
+}
+
 const char* defaultFile() {
     return "# HDDSynthPro settings. Changes take effect when the drive restarts.\r\n"
            "# One setting per line, as key = value; # starts a comment.\r\n"

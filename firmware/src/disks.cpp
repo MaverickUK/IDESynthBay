@@ -44,6 +44,7 @@
 #include <type_traits>
 #include "block_source.h"
 #include "cue_sheet.h"
+#include "board.h"
 #include "bus_observer.h"
 #include <hardware/watchdog.h>
 #include "fetch_mailbox.h"
@@ -152,6 +153,7 @@ static void useTestDisk() {
 // HDDSYNTH.INI (drive_config.h) as read at boot, and what came of it. Boot
 // messages go out before USB serial is connected, so console `S` shows them.
 drive_config::Config g_config;
+static drive_config::Sharing g_sharing;  // chooseDisk: sharing the cable with a real drive
 const char* g_config_state = "none";  // "none", "present" or "truncated"
 const char* g_image_name = "-";        // the image being served
 static char g_image_note[96] = "";            // why the configured image isn't
@@ -367,6 +369,13 @@ void chooseDisk() {
         g_config_state = truncated ? "truncated" : "present";
     }
     sd_card::setHighSpeed(g_config.sd_high_speed);  // before the image opens, so it's read at the new speed
+    // Sharing the cable with a real drive: our disk named as device0 from here.
+    g_sharing = drive_config::share(g_config);
+    if (g_sharing.self == 1 && sd_card::mounted() && sd_card::isFolder(g_config.device0)) {
+        g_sharing.note = "device1: a folder is served only beside device 0's image";
+        g_sharing.self = drive_config::Sharing::SILENT;
+        std::snprintf(g_config.device0, sizeof g_config.device0, "%s", drive_config::EXTERNAL);
+    }
     const char* why = "";
     if (drive_config::device0IsCdrom(g_config) && !benchRequested()) {
         chooseCdrom0();  // console `J` still serves the bench image, as a hard disk
@@ -376,6 +385,9 @@ void chooseDisk() {
         // no card: the welcome disk, without waiting for the card again
     } else if (benchRequested()) {
         if (useImage(sd_card::BENCH_IMAGE_NAME, why)) g_disk_name = "bench";
+    } else if (drive_config::isExternal(g_config.device0)) {
+        g_disk = &g_no_disc;  // a real drive is device 0 and we have no disk: nothing to serve
+        g_disk_name = "none";
     } else if (!drive_config::servesImage(g_config)) {
         useTestDisk();  // device0 = none: the card left alone
     } else if (useImage(g_config.device0, why)) {
@@ -478,6 +490,17 @@ void chooseDisk() {
     // Evesham about once in 2.5 million data words, so the host latched DD
     // before the drive drove it (docs/atapi.md).
     if (g_device0_cdrom || g_device1_cdrom) g_table.store(false);  // the register table is the hard disk's, so far
+    // Sharing: `T` or `J` serve their disk as device 1 beside a real device 0.
+    if (g_sharing.self == drive_config::Sharing::SILENT && g_disk != &g_no_disc && !g_device1_cdrom)
+        g_sharing.self = 1;
+    // Sharing: the register table can't stop answering for the other device
+    // in time (docs/cable-sharing.md), so ide_bus, early answers or the lane.
+    if (g_sharing.external != drive_config::Sharing::OFF) {
+        g_table.store(false);
+        g_external_unit = g_sharing.external;
+        g_share_self = g_sharing.self;
+        ide_bus::setSharing(true);  // read by core 1 after g_disk_chosen
+    }
     if ((g_device0_cdrom || g_device1_cdrom) && busRequested() != 'e') {
         g_no_lane.store(true);
         g_early.store(false);
@@ -651,6 +674,22 @@ void printConfig() {
         }
     } else if (g_device1_note[0]) {
         Serial.printf("CONFIG device1 not used: %s\n", g_device1_note);
+    }
+    if (g_sharing.note[0]) Serial.printf("CONFIG warning: %s\n", g_sharing.note);
+    if (g_sharing.external != drive_config::Sharing::OFF) {
+        // CSEL low: the cable says device 0 (a cable-select cable's master end)
+        const int csel = board::cselLevel();
+        const char* ours = g_device0_cdrom   ? "cdrom0"
+                           : g_device1_cdrom ? "cdrom1"
+                           : g_sharing.self == 0 ? "disk0"
+                           : g_sharing.self == 1 ? "disk1"
+                                                 : "none";
+        Serial.printf("CONFIG sharing external=device%u ours=%s csel=%s\n", unsigned(g_sharing.external), ours,
+                      csel < 0 ? "n/a" : csel ? "device1" : "device0");
+        // A cable-select cable that disagrees with the role (a plain cable grounds
+        // CSEL at both ends, so it can't tell; only the warning, the settings rule)
+        if (csel >= 0 && unsigned(csel) == g_sharing.external)
+            Serial.printf("CONFIG warning: CSEL says this drive is device %d, the real drive's place (fine on a plain cable)\n", csel);
     }
     Serial.printf("CONFIG dmarq=%s dma=%s write_behind=%s write_back=%s read_ahead=%s activity_link=%s isa=%s early_answers=%s iordy=%s register_table=%s\n",
                   g_dmarq_wired.load() ? "wired" : "absent", g_config.dma_auto ? "auto" : drive_config::onOff(g_config.dma),

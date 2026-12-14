@@ -198,6 +198,28 @@ bool device1IsCdrom(const Config& c);
 // That drive's disc: the ISO device1 names, or `cdrom`'s (which may be `none`).
 const char* device1Disc(const Config& c);
 
+// Sharing the cable with a real drive (docs/cable-sharing.md): `device0 =
+// external` or `device1 = external` says a real drive is that device, so
+// ours never answers for it.
+constexpr const char* EXTERNAL = "external";
+bool isExternal(const char* name);  // `external`, in any case
+// What sharing leaves us to be, from share().
+struct Sharing {
+    static constexpr uint8_t OFF = 0xFF;   // no real drive: everything as before
+    static constexpr uint8_t SILENT = 2;   // a real drive and nothing of ours
+    uint8_t external = OFF;  // the real drive's unit: 0, 1, or OFF
+    uint8_t self = OFF;      // the unit our hard disk answers as: 0, 1, SILENT, or OFF
+    const char* note = "";   // why a setting was dropped, or ""
+};
+// Rewrites `c` so the rest of the drive reads it as before: our disk (if
+// any) as device0, a CD-ROM as device 0 or device1, and device1 cleared when
+// the real drive is device 1. With `device0 = external`: an image named by
+// device1 moves to device0 (served as device 1: a folder there is the
+// caller's to refuse); a CD-ROM stays device 1 (and device0 stays
+// `external`: no disk); nothing leaves device0 `external` and our disk SILENT. Both
+// external: sharing off, device0 the default image, device1 none.
+Sharing share(Config& c);
+
 // `text` with `key` set to `value`, into `out` (NUL-terminated): the line
 // setting it is replaced in place, keeping its comment, or a new line is
 // added at the end. Comments, other lines and the line endings in use are

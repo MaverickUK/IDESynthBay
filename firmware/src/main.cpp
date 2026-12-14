@@ -45,6 +45,7 @@
 #include "activity.h"
 #include "auto_bus.h"
 #include "activity_link.h"
+#include "cable_handshake.h"
 #include "drive_config.h"
 #include "drive_params.h"
 #include "drive_timing.h"
@@ -196,6 +197,10 @@ bool g_link_on = true;  // HDDSYNTH.INI activity_link; console `L` (core 0 only)
 // For the activity LED (core 0's updateLed): core 1 counts commands as they
 // start and says whether one is running.
 std::atomic<uint32_t> g_command_starts{0};
+std::atomic<uint32_t> g_reset_releases{0};  // RESET# released, by core 1: the cable handshake's
+// The device's count of soft resets (SRST, EXECUTE DEVICE DIAGNOSTIC), once
+// core 1 has made it: the cable handshake's.
+static std::atomic<const std::atomic<uint32_t>*> g_soft_resets{nullptr};
 static SharedFlag g_command_active{false};
 
 // The disk's size, set by core 0 once it has chosen the disk (setup()).
@@ -236,6 +241,9 @@ std::atomic<uint32_t> g_device1_geometry{0};
 // called out of line, from flash.
 bool g_device0_cdrom = false;
 bool g_device1_cdrom = false;
+uint8_t g_external_unit = EXTERNAL_NONE;
+uint8_t g_share_self = EXTERNAL_NONE;
+static_assert(drive_config::Sharing::SILENT == ata::Device::SELF_NONE, "sharing's 'nothing of ours' is the device's");
 bool g_geometry_trimmed = false;  // the cylinders were cut to fit the disk (CONFIG says so)
 const char* g_geometry_from = "auto";  // "set", "partition table" or "auto" (the default), for CONFIG
 
@@ -336,7 +344,8 @@ bool offerDmaToLearnedHost() {
 
 static void startDiagnostics() {
     if (g_pio_plan.iordy_timer) iordy_timer::begin(cfg::IORDY_REPORT_NS);
-    if (g_pio_plan.bus_observer) {
+    // Not while sharing the cable: the real drive's sectors and IDENTIFY are its own.
+    if (g_pio_plan.bus_observer && g_external_unit == EXTERNAL_NONE) {
         const IdentifyInfo device1 = device1Identity();
         const bool cdrom1 = g_device1_cdrom;  // a CD-ROM, disc or none
         bus_observer::begin(g_disk_sectors.load(std::memory_order_relaxed), driveIdentity(),
@@ -593,6 +602,7 @@ __attribute__((always_inline)) static inline void runCommandEarlyT(Dev& dev) {
     dev.setWriteBehind(g_write_behind.load());
     uint32_t before = dev.commandsStarted();
     dev.runQueuedCommand();
+    if (__builtin_expect(ide_bus::sharing_on, 0)) ide_bus::syncSharing(dev);  // EXECUTE DEVICE DIAGNOSTIC selects device 0
     ide_bus::updateIntrq(dev);
     if (dev.commandsStarted() != before) {
         g_early_started = dev.commandsStarted();
@@ -621,6 +631,7 @@ __attribute__((noinline)) static void stayAbsent(Dev& dev) {
     ide_dma::endCommand();
     while (g_absent.load()) tight_loop_contents();
     dev.hardReset(false);
+    if (__builtin_expect(ide_bus::sharing_on, 0)) ide_bus::syncSharing(dev);
     ide_bus::restart();
     iordy_timer::requestReset();
     ide_bus::updateIntrq(dev);
@@ -685,6 +696,7 @@ __attribute__((always_inline)) static inline void runDriveT(Dev& dev, bool first
     uint32_t posted_fetch = 0;
     bool reset_low = !bus::high(pinsAsSample(), cfg::PIN_RESET_N);
     if (first) dev.hardReset(reset_low);  // a switched program carries on with the device as it was
+    if (__builtin_expect(ide_bus::sharing_on, 0)) ide_bus::syncSharing(dev);
     const bool early = g_early.load();  // ide_bus_early's samples (early_answers)
     const bool data_lane = ide_bus::dataLaneOn();  // data reads never reach core 1 (docs/data-lane.md)
     unsigned served_with_command = 0;  // accesses served since a command was queued
@@ -767,6 +779,7 @@ __attribute__((always_inline)) static inline void runDriveT(Dev& dev, bool first
             dev.setWriteBehind(g_write_behind.load());
             access_log::note(access_log::COMMAND, 0);
             dev.runQueuedCommand();
+            if (__builtin_expect(ide_bus::sharing_on, 0)) ide_bus::syncSharing(dev);  // EXECUTE DEVICE DIAGNOSTIC selects device 0
             ide_bus::syncDataLane(dev);  // IDENTIFY's block onto the lane, then INTRQ
             access_log::note(access_log::COMMAND, 1);
 #if CMD_PROFILE
@@ -867,7 +880,9 @@ __attribute__((always_inline)) static inline void runDriveT(Dev& dev, bool first
                 if (low != reset_low) {
                     reset_low = low;
                     dev.hardReset(low);
+                    if (__builtin_expect(ide_bus::sharing_on, 0)) ide_bus::syncSharing(dev);  // device 0 selected
                     if (!low) {
+                        g_reset_releases.fetch_add(1, std::memory_order_relaxed);  // the cable handshake's
                         ide_bus::restart();  // drop anything left from the bus going dead
                         // Time only real traffic: while the host powers up, its
                         // strobes float low, which looks like one long read.
@@ -1020,7 +1035,10 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
             ide_table::stopDataIn();
             ide_table::stopDataOut();
             dev.hardReset(low);
-            if (!low) iordy_timer::requestReset();
+            if (!low) {
+                iordy_timer::requestReset();
+                g_reset_releases.fetch_add(1, std::memory_order_relaxed);
+            }
             record(low ? TraceKind::ResetAssert : TraceKind::ResetRelease, pins);
             dirty = true;
         }
@@ -1088,6 +1106,19 @@ CORE1_RAM_TABLE __attribute__((noinline)) static void runTable(ata::Device& dev)
 alignas(hdcd::Device) static unsigned char g_device_mem[sizeof(hdcd::Device)];
 static_assert(sizeof(hdcd::Device) >= sizeof(ata::Device) && alignof(hdcd::Device) >= alignof(ata::Device));
 
+// Sharing the cable with a real drive (docs/cable-sharing.md): core 0 has
+// left the register table off, set ide_bus's sharing and chosen which unit is
+// ours. Once, before the loop: in flash (one of check_core1_ram.py's one-offs),
+// so loop1 and the code after it stay where they were.
+__attribute__((noinline)) static void shareCable(ata::Device& dev) {
+    if (g_external_unit != EXTERNAL_NONE) dev.setExternal(g_share_self);  // 0, 1, or none of ours
+    g_soft_resets.store(&dev.softResets(), std::memory_order_release);
+}
+__attribute__((noinline)) static void shareCable(hdcd::Device& dev) {
+    if (g_external_unit != EXTERNAL_NONE) dev.setExternal();
+    g_soft_resets.store(&dev.softResets(), std::memory_order_release);
+}
+
 // Picks core 1's loop once, by HDDSYNTH.INI: the hard disk alone (with a second
 // disk or folder as device 1, or none) runs ata::Device's, the code bb48_drive
 // ran up to 0.31.0, with nothing per access for a CD-ROM; with a CD-ROM as
@@ -1101,10 +1132,55 @@ CORE1_RAM void loop1() {
         runTable(*new (g_device_mem) ata::Device(device0, device1.total_sectors ? &device1 : nullptr));
     if (cdrom0 || cdrom1) {  // a CD-ROM alone as device 0 (core 0 leaves device 1 out), or as device 1
         auto& dev = *new (g_device_mem) hdcd::Device(device0, nullptr, cdrom0 ? &device0 : &device1, cdrom0 ? 0 : 1);
+        shareCable(dev);
         for (bool first = true;; first = false) runDrive(dev, first);
     }
     auto& dev = *new (g_device_mem) ata::Device(device0, device1.total_sectors ? &device1 : nullptr);
+    shareCable(dev);
     for (bool first = true;; first = false) runDrive(dev, first);  // again after a bus = auto switch
+}
+
+// Sharing the cable as device 1 beside a real device 0 (docs/cable-sharing.md):
+// ATA's reset handshake on DASP# and PDIAG#, from what core 1 counts (RESET#
+// releases, soft resets, our commands). From housekeeping, once a millisecond.
+static cable_handshake::Device1 g_handshake;
+static bool g_handshake_on = false;
+
+static void serviceHandshake() {
+    static bool started = false;
+    static uint32_t resets = 0, soft = 0, starts = 0;
+    if (!started) {
+        if (!g_disk_chosen.load(std::memory_order_acquire)) return;
+        started = true;
+        g_handshake_on = g_external_unit == 0 && (g_share_self == 1 || g_device1_cdrom);
+        if (!g_handshake_on) return;
+        resets = g_reset_releases.load(std::memory_order_relaxed);
+        starts = g_command_starts.load(std::memory_order_relaxed);
+        g_handshake.hardReset(millis());  // power-on (late, if the PC started first)
+    }
+    if (!g_handshake_on) return;
+    const uint32_t now = millis();
+    // Commands first, then resets: EXECUTE DEVICE DIAGNOSTIC counts as both,
+    // and must leave PDIAG# to come back.
+    const uint32_t now_starts = g_command_starts.load(std::memory_order_relaxed);
+    if (now_starts != starts) {
+        starts = now_starts;
+        g_handshake.command();
+    }
+    if (const std::atomic<uint32_t>* counter = g_soft_resets.load(std::memory_order_acquire)) {
+        const uint32_t now_soft = counter->load(std::memory_order_relaxed);
+        if (now_soft != soft) {
+            soft = now_soft;
+            g_handshake.softReset(now);
+        }
+    }
+    const uint32_t now_resets = g_reset_releases.load(std::memory_order_relaxed);
+    if (now_resets != resets) {
+        resets = now_resets;
+        g_handshake.hardReset(now);
+    }
+    g_handshake.tick(now);
+    board::setPdiag(g_handshake.pdiag());
 }
 
 // The BB48's LED as the drive's activity light, like a hard disk's: lit while
@@ -1124,7 +1200,8 @@ static void updateLed() {
     }
     g_busy = int32_t(off_ms - now) > 0;
     gpio_put(cfg::PIN_BOARD_LED, g_busy);
-    board::setActivity(g_busy);
+    // DASP#: the handshake's while it holds it (device 1 is here), else the light
+    board::setActivity(g_busy || (g_handshake_on && g_handshake.dasp()));
 }
 
 // Console `V`: the drive goes silent (core 1's stayAbsent) until the adapter,
@@ -1403,6 +1480,7 @@ __attribute__((noinline)) static void housekeeping(uint32_t now_us) {
     printAutoBus();
     serveFetches();
     if (g_identify_check_until_ms && int32_t(g_identify_check_until_ms - millis()) <= 0) g_identify_check_until_ms = 0;
+    serviceHandshake();
     updateLed();
     serviceLoopback();
     serviceLinkRx();

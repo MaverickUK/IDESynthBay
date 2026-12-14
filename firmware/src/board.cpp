@@ -40,7 +40,10 @@ void begin() {
     gpio_put(cfg::PIN_DASP_N, false);
     gpio_set_drive_strength(cfg::PIN_DASP_N, GPIO_DRIVE_STRENGTH_12MA);
 
-    plainInput(cfg::PIN_PDIAG_N);  // read only: emulating both devices needs no handshake
+    // PDIAG#: read only, unless the cable is shared with a real device 0
+    // (setPdiag). Open drain, as DASP#: low only, released as an input.
+    plainInput(cfg::PIN_PDIAG_N);
+    gpio_put(cfg::PIN_PDIAG_N, false);
     plainInput(cfg::PIN_CSEL);
 }
 
@@ -67,6 +70,10 @@ bool cycleCardPower() {
 
 void setActivity(bool on) {
     if (s_rev04) gpio_set_dir(cfg::PIN_DASP_N, on);
+}
+
+void setPdiag(bool asserted) {
+    if (s_rev04) gpio_set_dir(cfg::PIN_PDIAG_N, asserted);
 }
 
 static int level(unsigned pin) { return s_rev04 ? int(gpio_get(pin)) : -1; }

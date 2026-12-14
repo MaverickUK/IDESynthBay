@@ -453,6 +453,58 @@ TEST(test_config_image_is_device0s_old_name) {
     CHECK_EQ(parsed(now).warning_count, size_t(0));
 }
 
+// Sharing the cable (docs/cable-sharing.md): `external` for the real drive.
+TEST(test_config_share_off_by_default) {
+    Config c = parsed("device0 = A.IMG\ndevice1 = B.IMG\n");
+    drive_config::Sharing s = drive_config::share(c);
+    CHECK_EQ(s.external, drive_config::Sharing::OFF);
+    CHECK_STR(std::string(c.device0), "A.IMG");
+    CHECK_STR(std::string(c.device1), "B.IMG");
+}
+
+TEST(test_config_share_a_real_device_1) {
+    Config c = parsed("device0 = A.IMG\ndevice1 = External\n");
+    drive_config::Sharing s = drive_config::share(c);
+    CHECK_EQ(s.external, 1);
+    CHECK_EQ(s.self, 0);
+    CHECK_STR(std::string(c.device0), "A.IMG");
+    CHECK(!drive_config::hasDevice1(c));
+}
+
+TEST(test_config_share_a_real_device_0_with_our_image_as_device_1) {
+    Config c = parsed("device0 = external\ndevice1 = B.IMG\n");
+    drive_config::Sharing s = drive_config::share(c);
+    CHECK_EQ(s.external, 0);
+    CHECK_EQ(s.self, 1);
+    CHECK_STR(std::string(c.device0), "B.IMG");  // served as device 1
+    CHECK(!drive_config::hasDevice1(c));
+}
+
+TEST(test_config_share_a_real_device_0_with_our_cdrom) {
+    Config c = parsed("device0 = external\ndevice1 = cdrom\ncdrom = DOOM.ISO\n");
+    drive_config::Sharing s = drive_config::share(c);
+    CHECK_EQ(s.external, 0);
+    CHECK_EQ(s.self, drive_config::Sharing::SILENT);  // no disk of ours
+    CHECK(drive_config::isExternal(c.device0));
+    CHECK(drive_config::device1IsCdrom(c));
+}
+
+TEST(test_config_share_a_real_device_0_and_nothing_else) {
+    Config c = parsed("device0 = external\n");
+    drive_config::Sharing s = drive_config::share(c);
+    CHECK_EQ(s.external, 0);
+    CHECK_EQ(s.self, drive_config::Sharing::SILENT);
+}
+
+TEST(test_config_share_both_external_is_refused) {
+    Config c = parsed("device0 = external\ndevice1 = external\n");
+    drive_config::Sharing s = drive_config::share(c);
+    CHECK_EQ(s.external, drive_config::Sharing::OFF);
+    CHECK(s.note[0] != 0);
+    CHECK_STR(std::string(c.device0), drive_config::DEFAULT_IMAGE);
+    CHECK(!drive_config::hasDevice1(c));
+}
+
 void runDriveConfigTests() {
     RUN(test_config_device1);
     RUN(test_config_image_is_device0s_old_name);
@@ -475,4 +527,10 @@ void runDriveConfigTests() {
     RUN(test_config_set_key_keeps_comments);
     RUN(test_config_set_key_adds_a_missing_one);
     RUN(test_config_set_key_refuses);
+    RUN(test_config_share_off_by_default);
+    RUN(test_config_share_a_real_device_1);
+    RUN(test_config_share_a_real_device_0_with_our_image_as_device_1);
+    RUN(test_config_share_a_real_device_0_with_our_cdrom);
+    RUN(test_config_share_a_real_device_0_and_nothing_else);
+    RUN(test_config_share_both_external_is_refused);
 }

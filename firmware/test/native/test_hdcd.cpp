@@ -724,6 +724,80 @@ TEST(hdcd_quiet_writes_match_write) {
     }
 }
 
+// Sharing the cable (docs/cable-sharing.md): a real disk as device 0 and our
+// CD-ROM as device 1. Device 0's accesses get nothing of ours, and the
+// CD-ROM works as before.
+TEST(hdcd_sharing_cdrom_as_device_1_beside_a_real_disk) {
+    Device dev(DISK, nullptr, &DISC);
+    dev.setExternal();
+    GeneratedDisk disk(DISK.total_sectors);
+    DiscSource disc;
+    Host host{dev, {&disk, &disc}};
+    CHECK(dev.externalSelected());  // device 0, the real disk, after power-on
+    CHECK(!dev.intrqDriven());
+    host.command(ata::CMD_READ_SECTORS);  // the real disk's
+    host.pump();
+    CHECK_EQ(host.fetches[0], 0);
+    CHECK(!(host.altStatus() & ata::ST_BSY));
+    std::vector<uint8_t> d;
+    host.packet({mmc::OP_TEST_UNIT_READY}, d);  // the unit attention
+    CHECK(!dev.externalSelected());
+    CHECK_EQ(host.packet({mmc::OP_READ_10, 0, 0, 0, 0, 3, 0, 0, 1}, d) & ata::ST_ERR, 0);
+    CHECK(d == discFrames(3, 1));
+    host.select(0);
+    CHECK(dev.externalSelected());
+    CHECK_EQ(host.fetches[0], 0);
+}
+
+// Our CD-ROM alone as device 0, a real drive as device 1: the CD-ROM no
+// longer answers 00h for device 1, it answers nothing.
+TEST(hdcd_sharing_cdrom_as_device_0_beside_a_real_drive) {
+    Device dev(DISK, nullptr, &DISC, 0);
+    dev.setExternal();
+    GeneratedDisk disk(DISK.total_sectors);
+    DiscSource disc;
+    Host host{dev, {&disc, &disc}};
+    CHECK(!dev.externalSelected());
+    host.select(1);
+    CHECK(dev.externalSelected());
+    CHECK(!dev.intrqDriven());
+    host.select(0);
+    CHECK(!dev.externalSelected());
+    CHECK_EQ(host.signature(), 0xEB14);
+}
+
+// The host selects the real disk while our CD-ROM fetches: from then on
+// nothing of ours is driven, and the CD-ROM's own copy of the selection
+// follows (it ignores the rest of the write while busy).
+TEST(hdcd_sharing_selection_follows_while_the_cdrom_is_busy) {
+    Device dev(DISK, nullptr, &DISC);
+    dev.setExternal();
+    GeneratedDisk disk(DISK.total_sectors);
+    DiscSource disc;
+    Host host{dev, {&disk, &disc}};
+    std::vector<uint8_t> d;
+    host.packet({mmc::OP_TEST_UNIT_READY}, d);
+    host.serve = false;
+    host.select(1);
+    dev.write(Reg::LbaMid, 0xFE);
+    dev.write(Reg::LbaHigh, 0xFF);
+    host.command(atapi::CMD_PACKET);
+    host.pump();
+    const uint8_t p[12] = {mmc::OP_READ_10, 0, 0, 0, 0, 0, 0, 0, 1};
+    for (unsigned i = 0; i < 6; ++i) dev.write(Reg::Data, uint16_t(p[2 * i] | p[2 * i + 1] << 8));
+    host.pump();
+    CHECK(host.altStatus() & ata::ST_BSY);  // the CD-ROM, fetching
+    host.select(0);
+    CHECK(dev.externalSelected());
+    CHECK(!dev.intrqDriven());
+    CHECK(!dev.intrq());
+    host.serve = true;
+    host.pump();
+    CHECK(!dev.intrqDriven());  // its interrupt waits for device 1 to be selected
+    host.select(1);
+    CHECK(!dev.externalSelected());
+}
+
 void runHdcdTests() {
     RUN(hdcd_each_device_shows_its_signature);
     RUN(hdcd_a_bios_probe_finds_a_disk_and_a_cdrom);
@@ -742,4 +816,7 @@ void runHdcdTests() {
     RUN(hdcd_disk_writes_with_a_cdrom_beside_it);
     RUN(hdcd_task_file_writes_reach_both_devices);
     RUN(hdcd_quiet_writes_match_write);
+    RUN(hdcd_sharing_cdrom_as_device_1_beside_a_real_disk);
+    RUN(hdcd_sharing_cdrom_as_device_0_beside_a_real_drive);
+    RUN(hdcd_sharing_selection_follows_while_the_cdrom_is_busy);
 }

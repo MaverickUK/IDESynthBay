@@ -38,6 +38,16 @@ void begin(bool isa, bool early, bool iordy = true, bool lane = true);
 // CD-ROM).
 bool switchProgram(bool early);
 
+// Sharing the cable with a real drive (docs/cable-sharing.md): while the
+// device says the real drive is selected (externalSelected()), reads are
+// answered with no DD lines driven. Set by core 0 before core 1 starts.
+void setSharing(bool on);
+extern bool sharing_on;  // setSharing's, for core 1's loop to test inline
+// Sharing: whether the real drive is selected, into the answers' masks. After
+// anything that can change the selection: a write (serve does it), a command
+// run (EXECUTE DEVICE DIAGNOSTIC selects device 0) or a reset.
+void syncSharing(ata::Device& dev);
+void syncSharing(hdcd::Device& dev);
 // bus = auto's IORDY probe: the next Status or Alternate Status answer under
 // early answers is held cfg::IORDY_PROBE_NS, so iordy_timer sees whether the
 // host waits for it. A host that doesn't reads FFh (BSY) and polls again.

@@ -16,7 +16,11 @@
 #include <cstdint>
 
 #if defined(ARDUINO)
-#define CORE1_RAM __attribute__((section(".time_critical.core1")))
+// Each starts on a 32-byte boundary, RAM's bank period: a change to one
+// function then can't shift the ones after it within the period. Without it,
+// 0.37.0-dev.5's few dozen bytes in ata_device.cpp (code that never ran with
+// sharing off) moved the bus loop after them and DMA reads ran 2.5% slower.
+#define CORE1_RAM __attribute__((section(".time_critical.core1"), aligned(32)))
 // The CD-ROM's core 1 code (atapi_device, hdcd_device, mmc, and ide_bus's
 // copy for hdcd::Device): in RAM too, but placed after all of CORE1_RAM's
 // (the linker script takes .after_data.* after .data), so the hard disk's

@@ -4,6 +4,38 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.5] - 2026-12-13 (branch `cable-sharing`)
+
+Sharing the cable with a real drive, steps 1-3 of [docs/cable-sharing.md](cable-sharing.md): the settings, the drive staying off the bus while the real drive is selected, and device 1's reset handshake. Host-tested only; not yet on a cable with a real drive.
+
+### Added
+- **`device0 = external` or `device1 = external`** (experimental, PCB rev 0.4): a real drive is that device.
+  - With `device0 = external`, `device1`'s image or CD-ROM is served as device 1. With `device1 = external`, `device0` is served as before and device 1 is left alone.
+  - `S` prints `CONFIG sharing external=... ours=... csel=...`.
+  - The register table and the bus observer are off while sharing.
+- **No answers for the real drive:**
+  - `ata::Device` and `hdcd::Device` get `setExternal()` and `externalSelected()`.
+  - While the real drive is selected, core 1's answers drive no DD lines (`ide_bus::setSharing`, `syncSharing`), no command of ours runs and INTRQ isn't driven. EXECUTE DEVICE DIAGNOSTIC still runs on both.
+  - The selection follows Device writes even while our device is busy.
+- **Device 1's reset handshake** (`cable_handshake.h`, core 0):
+  - After RESET#, DASP# at once and PDIAG# 1 ms later, held until our first command (or 30/31 s).
+  - After SRST or EXECUTE DEVICE DIAGNOSTIC, PDIAG# again.
+  - `board::setPdiag()` drives PDIAG# open drain.
+  - Core 1 counts RESET# releases, and the devices count soft resets (`softResets()`).
+
+### Changed
+- **Every `CORE1_RAM` function starts on a 32-byte boundary** (`core1_ram.h`), so a change to one function can't shift the ones after it within RAM's bank period.
+  - With sharing off, dev.5 first read 2.5-3.5% slower by DMA, from code that never ran: `ata_device.cpp`'s functions come first in core 1's block, and their few dozen extra bytes moved the bus loop after them.
+  - Aligned, reads are 6.51-6.53 MB/s against dev.4's 6.44-6.45 the same day ([speed-log.md](speed-log.md)).
+  - Core 1's block is 14,512 bytes (was 13,040). Free heap with the test disk is 8 KB.
+- Sharing's per-read check became a mask table core 1 rewrites only when the selection may change (`ide_bus::syncSharing`, after writes, commands and resets), and `ata::Device`'s new members sit in padding or after the sector buffers, which had moved 8 bytes on.
+
+### Tested
+- Native tests: 23,448 checks, 0 failures (23 new: the roles, latched writes, resets, the selection while busy, the CD-ROM either side, `share()`, the handshake's timing).
+- All three builds; `check_core1_ram` is clean; the layout is recorded for both drive builds.
+- `-m speed` on the test disk, with sharing off, against dev.4 measured the same day: reads 6.51-6.53 MB/s (6.44-6.45), random 4 KB 826-850 IOPS (823-895), writes 13.33-13.38 MB/s (13.32-13.43).
+- The card soak with `write_back = on`, in RAM, on dev.4 (13 Dec): an hour, 7.06 GB written and 10.64 GB read, every sector checked, no card lost or restarted.
+
 ## [0.37.0-dev.4] - 2026-12-13 (branch `async-card-writes`)
 
 The write-back cache drains without waiting for the card, so the card's stalls no longer reach a host writing at a retro PC's pace ([docs/write-back.md](write-back.md)).

@@ -37,6 +37,18 @@ static ata::Reg s_reg_for[32];
 // (ide_bus.pio). All for the drive's own registers, none for anything else.
 static constexpr uint32_t DRIVE_DD = 0xFFFF0000u;
 static uint32_t s_drive_for[32];
+// Sharing the cable with a real drive (setSharing, docs/cable-sharing.md):
+// while it is selected, its reads are its own to answer, so s_drive_for is
+// all zeros and the bus program drives nothing. Rewritten by syncSharing()
+// whenever the selection may have changed (a write, a command, a reset),
+// never looked at per read: with sharing off the read path is as it was.
+bool sharing_on = false;
+static bool s_external_shown = false;  // s_drive_for is all zeros
+static void fillDriveFor(bool external) {
+    for (unsigned i = 0; i < 32; ++i)
+        s_drive_for[i] = external || s_reg_for[i] == ata::Reg::None ? 0 : DRIVE_DD;
+    s_external_shown = external;
+}
 static std::atomic<uint32_t> s_data_delay_cycles{0};  // setDataReadDelay
 static bool s_early = false;    // ide_bus_early: answers asked for at the chip select (begin)
 // What loadProgram() claimed, so unloadProgram() can give it back (switchProgram).
@@ -596,8 +608,8 @@ void begin(bool isa, bool early, bool iordy, bool lane_allowed) {
         bus::Block block = bus::block(sample);
         s_reg_for[i] = ata::regFor(block == bus::Block::Command, block == bus::Block::Control,
                                    bus::address(sample));
-        s_drive_for[i] = s_reg_for[i] == ata::Reg::None ? 0 : DRIVE_DD;
     }
+    fillDriveFor(false);
     for (unsigned pin = cfg::BUS_FIRST_PIN; pin <= cfg::BUS_LAST_PIN; ++pin) {
         if (pin == cfg::PIN_BOARD_LED) continue;
         gpio_init(pin);           // input until claimed below
@@ -791,6 +803,16 @@ CORE1_RAM_RARE bool busActive() {
     return (sio_hw->gpio_in & strobes) != strobes || !(s_pio->fstat & (1u << (PIO_FSTAT_RXEMPTY_LSB + s_sm)));
 }
 
+void setSharing(bool on) { sharing_on = on; }
+
+template <class Dev>
+__attribute__((always_inline)) static inline void syncSharingT(Dev& dev) {
+    const bool external = dev.externalSelected();
+    if (external != s_external_shown) fillDriveFor(external);
+}
+CORE1_RAM_RARE __attribute__((noinline)) void syncSharing(ata::Device& dev) { syncSharingT(dev); }
+CORE1_RAM_RARE __attribute__((noinline)) void syncSharing(hdcd::Device& dev) { syncSharingT(dev); }
+
 void requestProbe() { s_probe = 1; }
 uint32_t probes() { return s_probes; }
 bool probePending() { return s_probe != 0; }
@@ -873,6 +895,7 @@ __attribute__((always_inline)) static inline void serve(Dev& dev, uint32_t sampl
             else
                 dev.write(reg, bus::data(sample));
         }
+        if (__builtin_expect(sharing_on, 0)) syncSharing(dev);  // a Device or SRST write: the selection
         if constexpr (access_log::ON) t_written = access_log::now();
     } else {
         // Every read must be answered, or the PIO holds IORDY low forever.

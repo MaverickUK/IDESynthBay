@@ -96,6 +96,14 @@ extern SharedFlag g_iordy;    // HDDSYNTH.INI iordy
 // A CD-ROM drive as device 0 or 1: plain bools, set before g_disk_chosen and read after it.
 extern bool g_device0_cdrom;
 extern bool g_device1_cdrom;
+// Sharing the cable with a real drive (`device0 = external` or `device1 =
+// external`, docs/cable-sharing.md): which unit the real drive is, or
+// EXTERNAL_NONE. Set like the two above.
+// g_share_self: the unit our hard disk answers as, 0, 1, or 2 for none
+// (drive_config::Sharing).
+constexpr uint8_t EXTERNAL_NONE = 0xFF;
+extern uint8_t g_external_unit;
+extern uint8_t g_share_self;
 // Console `M`'s handshake with core 1 (main.cpp)
 extern std::atomic<uint32_t> g_disc_seq;
 extern std::atomic<uint32_t> g_disc_sectors;

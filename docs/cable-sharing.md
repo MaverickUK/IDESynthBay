@@ -1,6 +1,6 @@
 # Sharing the cable with a real drive: a design
 
-**Status: a design, 13 Dec 2026. Nothing here is built yet.** Plan item 4 in [rev04-plan.md](rev04-plan.md). It needs PCB rev 0.4, which wires DASP# (GPIO 32), PDIAG# (GPIO 33) and CSEL (GPIO 42).
+**Status: steps 1-3 built, 13 Dec 2026 (0.37.0-dev.5, branch `cable-sharing`), host-tested only; not yet on a cable with a real drive.** See *Built so far* at the end. Plan item 4 in [rev04-plan.md](rev04-plan.md). It needs PCB rev 0.4, which wires DASP# (GPIO 32), PDIAG# (GPIO 33) and CSEL (GPIO 42).
 
 ## Why
 
@@ -175,3 +175,30 @@ Holding BSY for up to half a second after every reset is new for device 0. Today
 - **The data lane** with the other device's data reads, in simulation first.
 - **How much the IORDY fast path saves** on a real PIO 4 drive, and whether that's enough.
 - **Whether the JMicron** enumerates a real device 0 and our device 1 together, and in which order after a replug.
+
+## Built so far (0.37.0-dev.5)
+
+Steps 1-3 of the order above, tested on the host only. Nothing has been on a cable with a real drive yet.
+
+- **Settings:** `device0 = external` or `device1 = external` (`drive_config::share()`).
+  - With `device1 = external`, our disk or CD-ROM is device 0 as before, and device 1 is left out.
+  - With `device0 = external`, an image named by `device1` is served as device 1, and a CD-ROM there stays device 1.
+  - With nothing else named, the drive answers nothing, unless console `T` or `J` serves its disk as device 1 for the rig.
+  - A folder can't be served alone. Both `external` turns sharing off, with a warning.
+  - `S` prints `CONFIG sharing external=deviceN ours=disk0|disk1|cdrom0|cdrom1|none csel=...`. It warns if CSEL says this drive is in the real drive's place (a plain cable always says device 0).
+- **The device model:** `ata::Device::setExternal(self)` (self 0, 1 or `SELF_NONE`) and `hdcd::Device::setExternal()`. Each has `externalSelected()`.
+  - With the real drive selected, nothing of ours runs a command (EXECUTE DEVICE DIAGNOSTIC still runs on both) or drives INTRQ. Task file writes are still latched.
+  - Because a host may select the real drive while ours is busy, the selection follows Device writes even while BSY (the CD-ROM's too).
+  - `softResets()` counts SRST releases and diagnostics for the handshake.
+- **Core 1:** no check per read. With `ide_bus::setSharing(true)` (core 0 sets it before core 1 starts), core 1 rewrites its table of answer masks (`s_drive_for`) to all zeros while the real drive is selected, and back when ours is. It does this in `syncSharing()`, after a write, a command run or a reset, and only when sharing is on.
+  - This covers `ide_bus`, early answers and the lane's register reads.
+  - The register table is turned off with sharing, and the bus observer isn't started.
+  - There's no IORDY fast path yet: the real drive's accesses wait for core 1's normal answer (step 2's "fast path" is still open).
+  - With sharing off, reads are as fast as before (6.51-6.53 MB/s against 6.44-6.45, [speed-log.md](speed-log.md)), once every `CORE1_RAM` function was aligned to 32 bytes. Without that, the new code moved the bus loop and DMA reads lost 2.5%.
+- **The handshake as device 1** (`cable_handshake.h`, core 0's `serviceHandshake()` once a millisecond): it runs only with `device0 = external` and something of ours as device 1.
+  - Core 1 counts RESET# releases (`g_reset_releases`). The device counts soft resets, and `g_command_starts` counts our commands.
+  - After RESET#: DASP# at once, and PDIAG# 1 ms later. Both are held until our first command, or 30 s and 31 s.
+  - After SRST or a diagnostic: PDIAG# again.
+  - DASP# is the activity light's otherwise (`board::setPdiag`, open drain as DASP#).
+  - At power-on the drive starts the handshake once core 0 has chosen its disk. If the PC released RESET# earlier than that, device 0 may already have looked for DASP# and found none (the boot time against device 0's 450 ms is still to be measured).
+- **Not done:** device 0 behind a real device 1 (BSY held while sampling DASP#/PDIAG#), keeping `iordy_timer`/`iordy_check`/`bus_timing`'s figures to our own accesses, the simulation of the lane's IRQ 4 with the other device's data reads, and the rig.

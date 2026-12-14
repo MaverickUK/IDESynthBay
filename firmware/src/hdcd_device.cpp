@@ -34,7 +34,10 @@ CORE1_RAM_CD void Device::write(Reg reg, uint16_t value) {
     if (reg == Reg::Device) {
         device_reg_ = v;
     } else if (reg == Reg::AltStatusDevCtrl) {
-        if ((device_control_ & ata::DC_SRST) && !(v & ata::DC_SRST)) device_reg_ = 0;  // SRST released
+        if ((device_control_ & ata::DC_SRST) && !(v & ata::DC_SRST)) {  // SRST released
+            device_reg_ = 0;
+            noteSoftReset();
+        }
         device_control_ = v;
     } else if (reg == Reg::StatusCommand) {
         resyncDevice();
@@ -43,7 +46,10 @@ CORE1_RAM_CD void Device::write(Reg reg, uint16_t value) {
     if (hd_on_) hd_.write(reg, value);
     if (cd_on_) cd_.write(reg, value);
     noteStarts(hd_before, cd_before);
-    if (reg == Reg::StatusCommand && v == ata::CMD_EXECUTE_DEVICE_DIAGNOSTIC) device_reg_ = 0;
+    if (reg == Reg::StatusCommand && v == ata::CMD_EXECUTE_DEVICE_DIAGNOSTIC) {
+        device_reg_ = 0;
+        noteSoftReset();
+    }
 }
 
 CORE1_RAM_CD void Device::queueCommand(uint8_t command) {
@@ -61,6 +67,7 @@ CORE1_RAM_CD void Device::runQueuedCommand() {
     if (diag_queued_) {
         diag_queued_ = false;
         device_reg_ = 0;  // both reset to their signatures, device 0 selected
+        noteSoftReset();
     }
 }
 

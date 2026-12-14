@@ -34,6 +34,7 @@ ONE_OFFS = (
     "ata::Device::offerDma(",     # dma = auto: once, when the host is learned
     "stayAbsent(",                # console `V`: the drive goes silent, once per absence
     "void stayAbsent<",           # likewise, one per device type
+    "shareCable(",                # sharing the cable: the device set up once, before the loop
     "__cxa_guard_acquire",        # guards for function-local statics
     "__cxa_guard_release",
 )

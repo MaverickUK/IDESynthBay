@@ -352,6 +352,148 @@ TEST(test_device_0_alone_still_answers_for_device_1) {
     CHECK_EQ(h.fetches[1], 0);
 }
 
+// ---- Sharing the cable with a real drive (docs/cable-sharing.md) ----------
+
+// Ours as device 0, a real drive as device 1: device 1's accesses are the
+// real drive's, so nothing of ours answers, interrupts or runs for them.
+TEST(test_sharing_as_device_0_leaves_device_1_alone) {
+    Device d(DEVICE0, nullptr);
+    d.setExternal(0);
+    TaggedDisk m(0, 131072, true);
+    TwoHost h{d, {&m, &m}};
+    CHECK(!d.externalSelected());  // device 0 after power-on
+    h.select(1);
+    CHECK(d.externalSelected());
+    CHECK(!d.intrqDriven());
+    d.write(Reg::StatusCommand, CMD_IDENTIFY_DEVICE);  // the real drive's command
+    CHECK_EQ(h.altStatus(), 0);  // not BSY: nothing of ours ran
+    Fetch f;
+    CHECK(!d.pendingFetch(f));
+    h.select(0);
+    CHECK(!d.externalSelected());
+    std::vector<uint16_t> out;
+    CHECK(h.read(0, 7, 1, out));
+    CHECK_EQ(out[0], m.word(7, 0));
+}
+
+// Ours as device 1 beside a real device 0: our disk (served from unit 0's
+// image, core 0's g_disk) answers only while DEV is 1.
+TEST(test_sharing_as_device_1_answers_only_as_device_1) {
+    Device d(DEVICE0, nullptr);
+    d.setExternal(1);
+    TaggedDisk m(0, 131072, true);
+    TwoHost h{d, {&m, &m}};
+    CHECK(d.externalSelected());  // the real device 0 is selected after power-on
+    CHECK_EQ(d.self(), 1);
+    d.write(Reg::StatusCommand, CMD_READ_SECTORS);  // device 0's
+    Fetch f;
+    CHECK(!d.pendingFetch(f));
+    CHECK(!d.intrqDriven());
+    h.select(1);
+    CHECK(!d.externalSelected());
+    CHECK_EQ(h.altStatus(), ST_DRDY | ST_DSC);
+    CHECK(h.signature());
+    uint16_t id[256];
+    CHECK(h.identify(1, id));
+    CHECK_STR(identifyString(id, 27, 20), "HDDSYNTH PROTO");
+    std::vector<uint16_t> out;
+    CHECK(h.read(1, 42, 2, out));
+    CHECK_EQ(out[256], m.word(43, 0));
+    CHECK(h.write(1, 9, 0x5A5A));
+    CHECK_EQ(m.writes(), size_t(1));
+    h.select(0);
+    CHECK(d.externalSelected());
+}
+
+// Both devices latch every task file write: one made while the real drive is
+// selected is ours to read once we are.
+TEST(test_sharing_task_file_writes_are_latched) {
+    Device d(DEVICE0, nullptr);
+    d.setExternal(1);
+    TaggedDisk m(0, 131072, true);
+    TwoHost h{d, {&m, &m}};
+    d.write(Reg::LbaLow, 0x12);
+    d.write(Reg::SectorCount, 0x34);
+    h.select(1);
+    CHECK_EQ(d.read(Reg::LbaLow), 0x12);
+    CHECK_EQ(d.read(Reg::SectorCount), 0x34);
+}
+
+// Soft reset and EXECUTE DEVICE DIAGNOSTIC select device 0: as device 1 we're
+// quiet again afterwards, and the diagnostic leaves no interrupt of ours.
+TEST(test_sharing_resets_select_the_real_device_0) {
+    Device d(DEVICE0, nullptr);
+    d.setExternal(1);
+    TaggedDisk m(0, 131072, true);
+    TwoHost h{d, {&m, &m}};
+    h.select(1);
+    CHECK_EQ(d.softResets().load(), 0u);
+    d.write(Reg::AltStatusDevCtrl, DC_SRST);
+    d.write(Reg::AltStatusDevCtrl, 0);
+    CHECK_EQ(d.softResets().load(), 1u);  // for the cable handshake: PDIAG# again
+    CHECK(d.externalSelected());
+    h.select(1);
+    CHECK(h.signature());
+    h.select(0);
+    d.write(Reg::StatusCommand, CMD_EXECUTE_DEVICE_DIAGNOSTIC);  // both devices run it
+    h.waitNotBusy();
+    CHECK_EQ(d.softResets().load(), 2u);
+    CHECK(d.externalSelected());
+    CHECK(!d.intrqDriven());
+    h.select(1);
+    CHECK(h.signature());
+    CHECK(!(h.altStatus() & ST_BSY));
+}
+
+// The host may select the real drive while ours is busy (fetching): the
+// selection follows at once, though the write is otherwise ignored.
+TEST(test_sharing_selection_follows_while_busy) {
+    Device d(DEVICE0, nullptr);
+    d.setExternal(0);
+    TaggedDisk m(0, 131072, true);
+    TwoHost h{d, {&m, &m}};
+    h.setLba(0, 5, 1);
+    d.write(Reg::StatusCommand, CMD_READ_SECTORS);
+    CHECK(h.altStatus() & ST_BSY);  // fetching
+    h.select(1);
+    CHECK(d.externalSelected());
+    h.select(0);
+    CHECK(!d.externalSelected());
+    CHECK(h.waitNotBusy());
+    CHECK(h.altStatus() & ST_DRQ);
+    CHECK_EQ(d.read(Reg::Data), m.word(5, 0));
+}
+
+// A real drive and nothing of ours (device0 = external with only a CD-ROM,
+// or nothing, as device 1): never an answer or a command, either unit.
+TEST(test_sharing_with_nothing_of_ours_is_silent) {
+    Device d(DEVICE0, nullptr);
+    d.setExternal(Device::SELF_NONE);
+    TaggedDisk m(0, 131072, true);
+    TwoHost h{d, {&m, &m}};
+    for (int unit = 0; unit < 2; ++unit) {
+        h.select(unit);
+        CHECK(d.externalSelected());
+        d.write(Reg::StatusCommand, CMD_EXECUTE_DEVICE_DIAGNOSTIC);
+        d.write(Reg::StatusCommand, CMD_IDENTIFY_DEVICE);
+        CHECK(!(h.altStatus() & ST_BSY));
+        CHECK(!d.intrqDriven());
+    }
+    Fetch f;
+    CHECK(!d.pendingFetch(f));
+}
+
+// Sharing is for a disk alone: with a device 1 of our own it's refused.
+TEST(test_sharing_refused_with_two_drives_of_ours) {
+    Device d(DEVICE0, &DEVICE1);
+    d.setExternal(0);
+    TaggedDisk m(0, 131072, true), s(1, 2048, false);
+    TwoHost h{d, {&m, &s}};
+    h.select(1);
+    CHECK(!d.externalSelected());
+    CHECK_EQ(h.altStatus(), ST_DRDY | ST_DSC);
+}
+
 void runTwoDrivesTests() {
     RUN(test_two_drives_both_present_after_power_on);
     RUN(test_two_drives_identify_per_unit);
@@ -366,4 +508,11 @@ void runTwoDrivesTests() {
     RUN(test_two_drives_writes_refused_by_a_read_only_unit);
     RUN(test_two_drives_bios_probe);
     RUN(test_device_0_alone_still_answers_for_device_1);
+    RUN(test_sharing_as_device_0_leaves_device_1_alone);
+    RUN(test_sharing_as_device_1_answers_only_as_device_1);
+    RUN(test_sharing_task_file_writes_are_latched);
+    RUN(test_sharing_resets_select_the_real_device_0);
+    RUN(test_sharing_selection_follows_while_busy);
+    RUN(test_sharing_with_nothing_of_ours_is_silent);
+    RUN(test_sharing_refused_with_two_drives_of_ours);
 }

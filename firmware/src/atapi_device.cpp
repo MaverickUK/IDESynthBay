@@ -80,7 +80,12 @@ CORE1_RAM_CD void Device::write(Reg reg, uint16_t value) {
         runQueuedCommand();
         return;
     }
-    if (status_ & ST_BSY) return;
+    if (status_ & ST_BSY) {
+        // Sharing: a host may select the real drive while ours is busy; keep
+        // the selection, so nothing is driven for it (ata::Device does the same).
+        if (external_ && reg == Reg::Device) device_ = uint8_t((device_ & ~DEV_DEV) | (v & DEV_DEV));
+        return;
+    }
 
     switch (reg) {
         case Reg::Data:

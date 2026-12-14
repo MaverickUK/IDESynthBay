@@ -68,6 +68,10 @@ public:
     explicit Device(const IdentifyInfo& info, uint8_t position = 0);
     // Whether the host has this drive selected (DEV matches its position).
     bool selected() const { return !notSelected(); }
+    // Sharing the cable with a real drive as the other device
+    // (docs/cable-sharing.md): the selection follows Device writes even while
+    // busy, so INTRQ and the answers stop for the real drive at once.
+    void setExternal() { external_ = true; }
 
     // ---- Bus side (as ata::Device) ------------------------------------------
 
@@ -182,6 +186,7 @@ private:
     IdentifyInfo info_;
     uint8_t position_;     // 0 or 1: which device it is
     uint8_t dev_bit_;      // the Device register's DEV bit that selects it
+    bool external_ = false;  // the other device is a real drive (setExternal)
     uint32_t id_tag_;      // or'ed into fetch ids: 0, or the top bit as device 1
     uint16_t identify_[256];
     // A fetched sector, and a packet's reply, apart: after DEVICE RESET cuts a

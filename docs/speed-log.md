@@ -298,6 +298,24 @@ The write-back cache ([write-back.md](write-back.md)) adds its read, write, look
 - Reads the same, writes within 0.6%: the layout is recorded for both drive builds. The first run after the replug (7.86 MB/s, 926 IOPS) is left out, as above.
 - With the cache on, `HDDBENCH.IMG`: see [write-back.md](write-back.md) (long copies 8.0 MB/s as without it, 2 MB bursts 13.6).
 
+## 0.37.0-dev.5: core 1's functions on 32-byte boundaries (13-14 Dec 2026)
+
+Cable sharing ([cable-sharing.md](cable-sharing.md)) adds a few dozen bytes to `ata_device.cpp`'s core 1 functions and hooks in `ide_bus.cpp` and `main.cpp`. With sharing off, that code never runs, yet DMA reads came out slower. Measured on rev 0.4 through the JMicron on the Mac, the test disk (`T`), multiword DMA 2, `-m speed` four times after each replug, the first run left out as usual (7.3-7.8 MB/s on every build):
+
+| Build | Sequential read, MB/s | ms per 64 KB in the drive | Random 4 KB, IOPS | Write, MB/s |
+|---|---|---|---|---|
+| 0.37.0-dev.4 (`main`), the control, the same day | 6.45, 6.44, 6.45 | 9.8 | 823-895 | 13.32-13.43 |
+| dev.5 as first built (a mask check per read; core 1's block +588 bytes) | 6.25, 6.24 | 10.1 | 851-861 | 13.29-13.40 |
+| dev.5, the check moved off the read path (+236 bytes) | 6.22, 6.22, 6.20 | 10.2 | 830-831 | 13.06-13.34 |
+| the same, `ata::Device`'s sector buffers back where they were | 6.30, 6.28, 6.29 | 10.0-10.1 | 827-829 | 13.14-13.25 |
+| A: dev.5's core 0 with dev.4's core 1 (byte-identical, same addresses) | 6.57, 6.55, 6.58 | 9.6 | 820-845 | 13.35-13.47 |
+| **C: dev.5 with every CORE1_RAM function 32-byte aligned** | **6.51, 6.52, 6.53** | 9.7 | 826-850 | 13.33-13.38 |
+
+- **Two causes.** First, new members in `ata::Device` moved its sector buffers 8 bytes on (now in padding, and after the buffers). Second, the growth of `ata_device.cpp`'s functions, first in core 1's block, moved the whole bus loop after them by 88 bytes, not a whole bank period. Shrinking the growth from 588 to 236 bytes made no difference; aligning every function did.
+- **The fix:** `CORE1_RAM` now aligns each function to 32 bytes (`core1_ram.h`), so a change to one function can't move the next one within the bank period. Core 1's block is 14,512 bytes (was 13,040). Free heap with the test disk is 8 KB (about 11 before).
+- Build A was faster than dev.4, so core 0's changes cost nothing. The layout is recorded for both drive builds after C.
+- Not measured: PIO, the data lane, the register table.
+
 ## Ceilings on this adapter
 
 A 64 KB sequential read, if our part took no longer than each mode's cycle time allows, with the adapter's 10.7 ms per command and ~70 µs per sector unchanged:
