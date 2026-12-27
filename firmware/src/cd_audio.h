@@ -54,6 +54,9 @@ class Link {
 public:
     // Set by core 1, taken at once by the player's interrupt.
     __attribute__((always_inline)) void setVolume(const Volume& v) { volume_.store(v.pack(), relaxed); }
+    // On top of that, for both sides: the control program's. A reset leaves it.
+    __attribute__((always_inline)) void setMaster(uint8_t v) { master_.store(v, relaxed); }
+    __attribute__((always_inline)) uint8_t master() const { return uint8_t(master_.load(relaxed)); }
     __attribute__((always_inline)) uint32_t packedVolume() const { return volume_.load(relaxed); }
     __attribute__((always_inline)) Volume volume() const { return Volume::unpack(packedVolume()); }
 
@@ -133,7 +136,7 @@ private:
     }
 
     std::atomic<uint32_t> seq_{0}, start_{0}, end_{0}, mode_{0}, generation_{0};
-    std::atomic<uint32_t> volume_{FULL_VOLUME};
+    std::atomic<uint32_t> volume_{FULL_VOLUME}, master_{255};
     std::atomic<uint32_t> report_{uint32_t(NONE & 7) << 20};
     Status expected_ = NONE;  // core 1's
     uint32_t expected_at_ = 0;
@@ -252,7 +255,7 @@ public:
         uint32_t tail = tail_.load(relaxed);
         const uint32_t head = head_.load(std::memory_order_acquire);
         bool on = run_.load(relaxed);
-        if (const uint32_t v = link_.packedVolume(); v != volume_) setVolume(v);
+        if (const uint32_t v = link_.packedVolume(); v != volume_ || link_.master() != master_) setVolume(v);
         if (!on && !gain_ && bias_ == CENTRE && silent_ >= Upsampler::TAPS) {  // silence between tracks costs nothing
             for (size_t i = 0; i < samples * OVERSAMPLE; ++i) words[i] = uint32_t(CENTRE) << 16 | uint32_t(CENTRE);
             quiet_.store(true, relaxed);
@@ -306,10 +309,11 @@ private:
     // The new volume's four gains (each output from each channel), which mix() steps to.
     void setVolume(uint32_t packed) {
         volume_ = packed;
+        master_ = link_.master();
         const Volume v = Volume::unpack(packed);
         const uint8_t from[2] = {v.left_from, v.right_from}, level[2] = {v.left, v.right};
         for (unsigned o = 0; o < 2; ++o) {
-            const int full = level[o] + (level[o] >> 7);  // 255 is 256: as recorded
+            const int full = (level[o] + (level[o] >> 7)) * (master_ + (master_ >> 7)) / 256;  // 255 is 256: as recorded
             for (unsigned c = 0; c < 2; ++c) target_[o][c] = !(from[o] & (1u << c)) ? 0 : (from[o] & 3) == 3 ? full / 2 : full;
         }
         as_recorded_ = false;
@@ -330,7 +334,7 @@ private:
         const int32_t l = left, r = right;
         left = (l * mix_[0][0] + r * mix_[0][1]) / FULL;
         right = (l * mix_[1][0] + r * mix_[1][1]) / FULL;
-        as_recorded_ = there && volume_ == FULL_VOLUME;
+        as_recorded_ = there && volume_ == FULL_VOLUME && master_ == 255;
     }
 
     static constexpr std::memory_order relaxed = std::memory_order_relaxed;
@@ -452,6 +456,7 @@ private:
     Upsampler up_;
     int gain_ = 0;
     uint32_t volume_ = FULL_VOLUME;
+    int master_ = 255;
     bool as_recorded_ = true;  // at full volume, nothing to work out
     int target_[2][2] = {{FULL, 0}, {0, FULL}}, mix_[2][2] = {{FULL, 0}, {0, FULL}};
     unsigned silent_ = 0;  // samples of silence pushed in a row

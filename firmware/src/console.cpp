@@ -48,6 +48,7 @@
 #include <type_traits>
 #include "block_source.h"
 #include "cue_sheet.h"
+#include "disc_change.h"
 #include "bus_observer.h"
 #include <hardware/watchdog.h>
 #include "fetch_mailbox.h"
@@ -596,7 +597,7 @@ void handleConsole() {
                 while (*name == ' ') ++name;
                 for (size_t n = strlen(name); n && name[n - 1] == ' '; --n) name[n - 1] = '\0';
                 if (*name)
-                    startDiscChange(name);
+                    disc_change::start(name);
                 else
                     Serial.println("# DISC: nothing changed");
             } else if (disc_len + 1 < sizeof disc_buf) {

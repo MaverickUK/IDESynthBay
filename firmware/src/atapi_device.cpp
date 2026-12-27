@@ -345,10 +345,12 @@ CORE1_RAM_CD void Device::runPacket() {
     last_ = CommandInfo{CMD_PACKET, 0, 0, packet_[0]};
     ++commands_started_;
     packet_command_ = true;
+    take_bytes_ = 0;
     mmc::Reply r = mmc::execute(packet_, disc_, mmc_, reinterpret_cast<uint8_t*>(reply_), sizeof reply_);
     switch (r.kind) {
         case mmc::Reply::Kind::Good:
         case mmc::Reply::Kind::Error:
+        case mmc::Reply::Kind::Ask:
             finishPacket(r);
             break;
         case mmc::Reply::Kind::Take:
@@ -384,8 +386,25 @@ CORE1_RAM_CD void Device::runPacket() {
 CORE1_RAM_CD void Device::finishPacket(const mmc::Reply& r) {
     if (r.kind == mmc::Reply::Kind::Good)
         packetDone();
+    else if (r.kind == mmc::Reply::Kind::Ask)
+        ask(r.bytes, reinterpret_cast<const uint8_t*>(reply_), take_bytes_);
     else
         packetFail();
+}
+
+CORE1_RAM_CD void Device::ask(uint16_t bytes, const uint8_t* data, uint16_t data_bytes) {
+    // In a sector buffer, not reply_, for the reason those are apart: core 0
+    // may still be writing it after a reset.
+    uint8_t* b = reinterpret_cast<uint8_t*>(sectors_[0]);
+    for (unsigned i = 0; i < 16; ++i) b[i] = i < mmc::PACKET_BYTES ? packet_[i] : 0;
+    for (unsigned i = 0; i < data_bytes; ++i) b[16 + i] = data[i];
+    ask_bytes_ = bytes;
+    asking_ = true;
+    fetch_buf_ = 0;
+    fetch_lba_ = 0;
+    fetch_pending_ = true;
+    if (++fetch_id_ == 0) ++fetch_id_;
+    status_ = ST_BSY | ST_DRDY;
 }
 
 CORE1_RAM_CD void Device::takeBlock() {
@@ -482,6 +501,10 @@ CORE1_RAM_CD void Device::requestFetch(bool busy) {
 
 CORE1_RAM_CD bool Device::pendingFetch(Fetch& fetch) {
     if (!fetch_pending_) return false;
+    if (asking_) {
+        fetch = Fetch{fetch_id_ | id_tag_, 0, sectors_[0], false, false, 0, 0, CONTROL_UNIT};
+        return true;
+    }
     fetch = Fetch{fetch_id_ | id_tag_, fetch_lba_, sectors_[fetch_buf_], false, false, command_sectors_, command_lba_,
                   position_};
     return true;
@@ -490,6 +513,21 @@ CORE1_RAM_CD bool Device::pendingFetch(Fetch& fetch) {
 CORE1_RAM_CD void Device::fetchDone(uint32_t id, bool ok) {
     if (!fetch_pending_ || id != (fetch_id_ | id_tag_)) return;  // stale: a reset or a newer command
     fetch_pending_ = false;
+    if (asking_) {
+        asking_ = false;
+        if (!ok) {
+            mmc_.sense = mmc::SENSE_BAD_PARAMETER;
+            packetFail();
+        } else if (ask_bytes_) {
+            buf_ = sectors_[0];
+            buf_bytes_ = ask_bytes_;
+            buf_pos_ = 0;
+            sendBlock();
+        } else {
+            packetDone();
+        }
+        return;
+    }
     if (data_) {  // a read-ahead, done while the host takes the sector before
         ahead_ok_ = ok;
         ahead_failed_ = !ok;

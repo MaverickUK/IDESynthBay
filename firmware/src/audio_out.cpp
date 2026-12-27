@@ -280,6 +280,13 @@ void playNext() {
     }
 }
 
+Playing playing() {
+    const uint8_t status = s_link.reported();
+    const bool on = s_out && s_tracks && (status == cd_audio::PLAYING || status == cd_audio::PAUSED);
+    return Playing{board::rev04(), status, uint8_t(on ? s_tracks->at(s_out->player.position()) + 1 : 0),
+                   uint8_t(s_tracks ? s_tracks->count : 0), s_link.master()};
+}
+
 void stopPlaying() { s_link.stop(); }
 
 void setDisc(const CdTracks* tracks) {

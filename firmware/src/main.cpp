@@ -23,6 +23,7 @@
 
 #include "board.h"
 #include "audio_out.h"
+#include "bay_control.h"
 #include "psram.h"
 #include "write_back_drive.h"
 #include "bus_sample.h"
@@ -1416,6 +1417,11 @@ CORE0_RAM static void serveFetches() {
     releaseHeld();
     ata::Fetch fetch;
     while (g_held_count < HELD_MAX && g_mailbox.takeRequest(fetch)) {
+        if (__builtin_expect(fetch.unit == atapi::CONTROL_UNIT, 0)) {  // the control program's, not a sector
+            const bool ok = bay_control::request(reinterpret_cast<uint8_t*>(fetch.buffer));
+            while (!g_mailbox.postResult(FetchResult{fetch.id, ok, 0})) {}
+            continue;
+        }
         uint64_t now = time_us_64();  // the command's time starts before the card's
         BlockSource* disk = fetch.unit ? g_device1_disk : g_disk;  // device 1's, or device 0's
         // A fetch moves `sectors` of them (one, or READ/WRITE MULTIPLE's block),
@@ -1596,6 +1602,7 @@ __attribute__((noinline)) static void housekeeping(uint32_t now_us) {
 #endif
     write_back_drive::service();  // write_back = on: a run of cached writes to the card, when it's time
     audio_out::service();  // CD audio: a chunk from the card, or the test tone's next step
+    bay_control::service();  // a step of listing the card's discs, when the control program asks
     psram::service();  // a chunk of the PSRAM test, when `Q` has it running
     handleConsole();
 }

@@ -114,6 +114,11 @@ bool isFolder(const char* name);
 // Opens image `name` for device 1, or returns nullptr (with openError()).
 // `read_only` as for openImage: a CD-ROM's disc (bb48_hdcd).
 ImageFile* openDevice1Image(const char* name, Print& log, bool read_only = false);
+// The files in the card's root folder, one a call: listStart(), then
+// listNext() until it isn't 1 (0: that was the last, -1: the card failed).
+// Folders, hidden files and names longer than `size` are passed over.
+bool listStart();
+int listNext(char* name, size_t size);
 // A CD's BIN for its audio tracks, beside the disc's own image, which is open
 // already (as device 0's or 1's). `name` must outlive it. Reads are retried as
 // device 1's are.

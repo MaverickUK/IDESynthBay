@@ -58,6 +58,10 @@ struct CommandInfo {
     uint8_t packet;
 };
 
+// A fetch for this unit isn't a sector: its buffer holds a packet for core 0 to
+// answer (bay_control.h), and the data the host sent with it, from byte 16.
+constexpr uint8_t CONTROL_UNIT = 2;
+
 class Device {
 public:
     // `info.total_sectors`: the image's 512-byte sectors (four per frame), or
@@ -197,9 +201,10 @@ private:
     void packetWordsIn(uint8_t words);  // of the command packet: queued once it's whole
     void runPacket();
     void finishPacket(const mmc::Reply& r);  // its status phase: good, or its error
+    void ask(uint16_t bytes, const uint8_t* data, uint16_t data_bytes);  // core 0, under BSY
     void takeBlock();           // DRQ for the next block of a packet's data from the host
     void dataWordsIn(uint16_t words);  // of it: queued once the block's whole
-    __attribute__((always_inline)) void dropDataOut() { receiving_data_ = data_queued_ = dma_out_ = false; }
+    __attribute__((always_inline)) void dropDataOut() { receiving_data_ = data_queued_ = dma_out_ = asking_ = false; }
     void setFeatures();
     void abortWithSignature();  // IDENTIFY DEVICE and READ SECTORS: not a hard disk
     void completeNoData();      // an ATA command's success, with an interrupt
@@ -252,6 +257,8 @@ private:
     // A packet's data from the host (mmc::Reply::Take), into reply_, in words
     bool receiving_data_ = false;    // DRQ for a block of it
     bool data_queued_ = false;       // the block's in: BSY until runQueuedCommand()
+    bool asking_ = false;            // the fetch under way is ask()'s
+    uint16_t ask_bytes_ = 0;         // ...and its answer's length
     bool dma_out_ = false;           // it comes by DMA: no DRQ block
     uint16_t take_bytes_ = 0;        // all there is
     uint16_t take_at_ = 0;           // words in

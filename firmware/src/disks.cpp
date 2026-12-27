@@ -45,6 +45,8 @@
 #include "block_source.h"
 #include "audio_out.h"
 #include "cue_sheet.h"
+#include "disc_change.h"
+#include "tools_disc.h"
 #include "board.h"
 #include "bus_observer.h"
 #include <hardware/watchdog.h>
@@ -217,6 +219,10 @@ static void loadTracks(const char* text, size_t len, uint64_t file_bytes, const 
 // as device 0 has no device 1). nullptr if it can't be used, with why.
 static BlockSource* openCdDisc(const char* name, const char*& why, uint8_t unit) {
     dropTracks();
+    if (strcasecmp(name, "tools") == 0) {
+        static ToolsDisc tools;
+        return &tools;
+    }
     auto open = unit ? sd_card::openDevice1Image : sd_card::openImage;
     if (!cue_sheet::isCueName(name)) {
         ImageFile* file = open(name, Serial, true);
@@ -559,6 +565,8 @@ void chooseDisk() {
 enum class DiscStep : uint8_t { None, Ejecting, Inserting };
 static DiscStep g_disc_step = DiscStep::None;
 static char g_disc_next[drive_config::MAX_NAME + 1];
+static uint8_t g_disc_result = 0;     // disc_change::Report's
+static const char* g_disc_why = "";
 
 static void requestDisc(uint32_t sectors) {
     g_disc_tracks.store(sectors && g_track_list ? &g_tracks : nullptr, std::memory_order_relaxed);
@@ -586,6 +594,7 @@ static uint32_t openDisc(const char* name) {
             g_disk_name = "disc";
         } else if (!none) {
             Serial.printf("# DISC %s: %s\n", name, why);
+            g_disc_why = why;
         }
         return g_disk->sectors();
     }
@@ -599,26 +608,35 @@ static uint32_t openDisc(const char* name) {
         if ((g_device1_disk = openCdDisc(name, why, 1)))
             g_device1_disc = g_disc_next;
         else
-            Serial.printf("# DISC %s: %s\n", name, why);
+            Serial.printf("# DISC %s: %s\n", name, g_disc_why = why);
     }
     uint32_t sectors = g_device1_disk ? g_device1_disk->sectors() : 0;
     g_device1_sectors.store(sectors, std::memory_order_relaxed);
     return sectors;
 }
 
-void startDiscChange(const char* name) {
+bool disc_change::start(const char* name) {
     if (!g_device0_cdrom && !g_device1_cdrom) {
         Serial.println("# DISC: no CD-ROM drive (device0 = cdrom or device1 = cdrom gives one)");
-        return;
+        return false;
     }
     if (g_disc_step != DiscStep::None) {
         Serial.println("# DISC: a change is already under way");
-        return;
+        return false;
     }
     std::snprintf(g_disc_next, sizeof g_disc_next, "%s", name);
     requestDisc(0);  // out first: core 1 confirms once nothing for the old disc is under way
     g_disc_step = DiscStep::Ejecting;
+    g_disc_why = "";
     Serial.printf("# DISC ejecting, then %s\n", g_disc_next);
+    return true;
+}
+
+disc_change::Report disc_change::report() {
+    const bool changing = g_disc_step != DiscStep::None;
+    const bool in = g_device0_cdrom ? g_disk->sectors() != 0 : g_device1_disk != nullptr;
+    return Report{changing, g_disc_result, changing ? g_disc_next : !in ? "" : g_device0_cdrom ? g_image_name : g_device1_disc,
+                  g_disc_why};
 }
 
 void serviceDiscChange() {
@@ -631,8 +649,10 @@ void serviceDiscChange() {
             g_disc_step = DiscStep::Inserting;
             return;
         }
+        g_disc_result = strcasecmp(g_disc_next, "none") == 0 ? 1 : 2;
         Serial.println("DISC none");
     } else {
+        g_disc_result = 1;
         Serial.printf("DISC %s frames=%lu\n", g_disc_next,
                       (unsigned long)(g_disc_sectors.load(std::memory_order_relaxed) / atapi::SECTORS_PER_FRAME));
     }

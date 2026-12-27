@@ -4,6 +4,30 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.15] - 2026-12-27 (branch `cd-audio`)
+
+### Added
+- **A Windows 95 control program, `ISBTRAY.EXE`,** on the tools disc: an icon next to the clock whose menu lists the discs on the SD card and changes them, ejects, opens a slider for the CD music's volume, and shows the drive's status. Opened from the disc, it offers to install itself in the Windows folder and to start with Windows. It remembers the volume and sets it when it starts. A list longer than the screen goes into columns.
+- **The commands behind it** (D0h, [windows-control.md](windows-control.md)): status, list and refresh the discs, change disc, volume. Core 1 passes all but the volume to core 0 (`mmc::Reply::Ask`, `bay_control`), showing BSY meanwhile. Only names from the card's list, `tools` and `none` are taken as discs. They don't use up the unit attention that tells Windows of a new disc.
+- **A master volume** for CD audio, on top of the one the host's programs set. A reset leaves it; a power cut puts it back to full.
+
+### Tested
+- Native tests: 117,424 checks, 0 failures. Simulation: 605 passed. All the program uses is in the DLLs from the Packard Bell's Windows 95.
+- **On the Packard Bell (Windows 95):** the program installed itself from the tools disc, changed discs (Sam & Max, then both 7th Guest discs), ejected and put one back; its 57 commands all worked. The volume slider moves, but no music was playing: **its effect on the sound is untested.**
+- **Owed:** as dev.8, the speed run and core 1's layout.
+
+## [0.37.0-dev.14] - 2026-12-27 (branch `cd-audio`)
+
+### Added
+- **A tools disc built into the firmware:** `cdrom = tools`, or console `M tools`, serves a small CD from flash with the Windows programs that come with the drive (`firmware/windows/`, `scripts/embed_tools.py`), so they need no SD card and always match the firmware.
+- `ISBPROBE.EXE` on it, for Windows 95: tests whether Windows passes commands, and data both ways, through ASPI to the CD-ROM unchanged.
+- IDE Synth Bay's own packet command (D0h with "ISB"), so far `hello` (the firmware's version) and `check` (does the host's data arrive whole). Without "ISB" it's refused as unknown, as before.
+
+### Tested
+- Native tests: 116,503 checks, 0 failures. Simulation: 605 passed. The Mac opens the disc and reads the program back whole; all it uses is in the DLLs from the Packard Bell's Windows 95.
+- **On the Packard Bell (Windows 95):** `M tools` while Windows ran was noticed by itself, and `ISBPROBE.EXE` passed every line: the volume set and read back, our own command with data each way, and a wrong byte noticed.
+- **Owed:** as dev.8, the speed run and core 1's layout.
+
 ## [0.37.0-dev.13] - 2026-12-27 (branch `cd-audio`)
 
 ### Added

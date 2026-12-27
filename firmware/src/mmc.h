@@ -48,6 +48,19 @@ constexpr uint8_t OP_MODE_SENSE_10 = 0x5A;
 constexpr uint8_t OP_PLAY_AUDIO_12 = 0xA5;
 constexpr uint8_t OP_READ_12 = 0xA8;
 constexpr uint8_t OP_SET_CD_SPEED = 0xBB;
+// IDE Synth Bay's own (docs/windows-control.md): D0h, "ISB", the function, and
+// the data's length in bytes 7 and 8. Without "ISB" it's an unknown command.
+constexpr uint8_t OP_BAY = 0xD0;
+constexpr uint8_t BAY_HELLO = 0;  // in: "ISB", the protocol's version, 4 bytes of 0, the firmware's version (24)
+constexpr uint8_t BAY_CHECK = 1;  // out: byte i is 7i + 3, or it fails: does the host's data arrive whole?
+constexpr uint8_t BAY_STATUS = 2;   // in: BAY_STATUS_BYTES (bay_control.cpp)
+constexpr uint8_t BAY_LIST = 3;     // in: 512 bytes, the discs from number (bytes 5 and 6) on (disc_list.h)
+constexpr uint8_t BAY_REFRESH = 4;  // reads the card's folder again; the list says when it's in
+constexpr uint8_t BAY_DISC = 5;     // out: a disc's name from the list, "tools" or "none"
+constexpr uint8_t BAY_VOLUME = 6;   // the master volume, byte 5
+constexpr uint16_t BAY_STATUS_BYTES = 128;
+constexpr uint16_t BAY_LIST_BYTES = 512;
+constexpr uint8_t BAY_PROTOCOL = 1;
 
 // Sense data: what went wrong, for CHECK CONDITION and REQUEST SENSE.
 struct Sense {
@@ -113,6 +126,7 @@ struct Reply {
         Read,   // `frames` frames from frame `lba`, then done
         Error,  // CHECK CONDITION with `state.sense`
         Take,   // `bytes` bytes from the host, for parameters()
+        Ask,    // core 0 answers (bay_control), with `bytes` bytes, or none
     };
     Kind kind;
     uint16_t bytes;  // Data, Take
@@ -133,7 +147,7 @@ Reply execute(const uint8_t packet[PACKET_BYTES], const Disc& disc, State& state
 constexpr size_t MAX_PARAMETERS = 256;
 
 // Finishes a packet execute() answered with Take, once its `bytes` bytes are
-// in `data`: Good or Error.
+// in `data`: Good, Error or Ask (core 0 gets them).
 Reply parameters(const uint8_t packet[PACKET_BYTES], const uint8_t* data, size_t bytes, State& state);
 
 // The frames a read covers, from its packet (READ(10), READ(12)): for the trace.

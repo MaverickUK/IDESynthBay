@@ -174,6 +174,7 @@ static FsFile s_device1_image;
 // A CD's BIN opened a second time, for its audio (openAudio): the music's
 // place in it is kept apart from the data reads'.
 static FsFile s_audio;
+static FsFile s_list;  // the root folder, while it's being listed (listNext)
 // Times the card was started again after it stopped answering, from any
 // path: device 0's reads (reattach), device 1's, or `S` and `M` finding it
 // silent. printCardChanges() prints a CARD line for each.
@@ -398,6 +399,7 @@ static bool reattach(uint32_t now) {
     s_image.close();
     s_device1_image.close();  // reopened by name at its next read (device1Attempt)
     s_audio.close();          // likewise
+    s_list.close();
     if (!startCard()) {
         s_watch.cameBackWithout("can't mount", now);
         return false;
@@ -444,6 +446,7 @@ struct SdCardOps {
     void closeDevice1() {
         s_device1_image.close();
         s_audio.close();
+        s_list.close();
     }
     bool reopenDevice1();  // below, with device 1's image
     void countRestart() { ++s_restarts; }
@@ -1086,6 +1089,28 @@ void closeAudio() {
 bool readAudio(uint64_t offset, void* data, size_t bytes) {
     return card_retry::device1Attempt(s_watch, s_audio_ops,
                                       [&] { return s_audio.seekSet(offset) && s_audio.read(data, bytes) == int(bytes); });
+}
+
+bool listStart() {
+    s_list.close();
+    return s_sd.fatType() != 0 && s_watch.usable() && s_list.open("/", O_RDONLY);
+}
+
+int listNext(char* name, size_t size) {
+    if (!s_list.isOpen() || !s_watch.usable()) {
+        s_list.close();
+        return -1;
+    }
+    FsFile f;
+    while (f.openNext(&s_list, O_RDONLY)) {
+        const bool file = !f.isDir() && !f.isHidden() && !f.isSystem();
+        const size_t n = file ? f.getName(name, size) : 0;
+        f.close();
+        if (n) return 1;
+    }
+    const bool failed = s_list.getError() != 0;
+    s_list.close();
+    return failed ? -1 : 0;
 }
 
 // The folder served for device 1. Entries are found again by their index in

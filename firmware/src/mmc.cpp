@@ -253,6 +253,28 @@ CORE1_RAM_CD Reply modeSelect(const uint8_t* c, State& st) {
     return Reply{Reply::Kind::Take, uint16_t(n), 0, 0};
 }
 
+// OP_BAY, but for BAY_HELLO.
+CORE1_RAM_CD Reply bay(const uint8_t* c, State& st) {
+    const uint16_t n = be16(c + 7);
+    st.sense = SENSE_NONE;
+    if (c[4] == BAY_CHECK) {
+        if (!n) return good(st);
+        if (n <= MAX_PARAMETERS) return Reply{Reply::Kind::Take, n, 0, 0};
+    } else if (c[4] == BAY_DISC) {
+        if (n && n <= 64) return Reply{Reply::Kind::Take, n, 0, 0};
+    } else if (c[4] == BAY_STATUS) {
+        if (n) return Reply{Reply::Kind::Ask, n < BAY_STATUS_BYTES ? n : BAY_STATUS_BYTES, 0, 0};
+    } else if (c[4] == BAY_LIST) {
+        if (n) return Reply{Reply::Kind::Ask, n < BAY_LIST_BYTES ? n : BAY_LIST_BYTES, 0, 0};
+    } else if (c[4] == BAY_REFRESH) {
+        return Reply{Reply::Kind::Ask, 0, 0, 0};
+    } else if (c[4] == BAY_VOLUME && st.audio) {
+        st.audio->setMaster(c[5]);
+        return good(st);
+    }
+    return error(st, SENSE_BAD_FIELD);
+}
+
 // The audio commands, for a drive that plays. False: not one of them.
 CORE1_RAM_CD bool audioCommand(const uint8_t* c, const Disc& disc, State& st, Out& out, Reply& r) {
     switch (c[0]) {
@@ -475,10 +497,13 @@ CORE1_RAM_CD uint32_t readLength(const uint8_t* c) {
 CORE1_RAM_CD Reply execute(const uint8_t* c, const Disc& disc, State& st, uint8_t* buffer, size_t size) {
     Out out{buffer, size};
     uint8_t op = c[0];
-    // MMC: these four report no unit attention, so a host can always ask
+    // MMC: the first four report no unit attention, so a host can always ask
     // what the drive is and what happened.
     bool attention_exempt = op == OP_INQUIRY || op == OP_REQUEST_SENSE || op == OP_GET_CONFIGURATION ||
-                            op == OP_GET_EVENT_STATUS;
+                            op == OP_GET_EVENT_STATUS ||
+                            // Ours too: the control program mustn't take the news of a
+                            // disc change before Windows has it.
+                            (op == OP_BAY && c[1] == 'I' && c[2] == 'S' && c[3] == 'B');
     if (st.unit_attention && !attention_exempt) {
         st.unit_attention = false;
         return error(st, st.attention);
@@ -534,6 +559,16 @@ CORE1_RAM_CD Reply execute(const uint8_t* c, const Disc& disc, State& st, uint8_
         }
         case OP_READ_TOC:
             return readToc(c, disc, st, out);
+        case OP_BAY:
+            if (c[1] != 'I' || c[2] != 'S' || c[3] != 'B') return error(st, SENSE_BAD_OPCODE);
+            if (c[4] == BAY_HELLO) {
+                out.text("ISB", 3);
+                out.u8(BAY_PROTOCOL);
+                out.zeros(4);
+                out.text(FIRMWARE_VERSION, 24);
+                return data(st, out, be16(c + 7));
+            }
+            return bay(c, st);
         case OP_GET_CONFIGURATION:
             return getConfiguration(c, disc, st, out);
         case OP_GET_EVENT_STATUS:
@@ -551,6 +586,13 @@ CORE1_RAM_CD Reply execute(const uint8_t* c, const Disc& disc, State& st, uint8_
 }
 
 CORE1_RAM_CD Reply parameters(const uint8_t* c, const uint8_t* d, size_t n, State& st) {
+    if (c[0] == OP_BAY) {
+        if (c[4] == BAY_DISC) return Reply{Reply::Kind::Ask, 0, 0, 0};
+        // BAY_CHECK
+        for (size_t i = 0; i < n; ++i)
+            if (d[i] != uint8_t(i * 7 + 3)) return error(st, SENSE_BAD_PARAMETER);
+        return good(st);
+    }
     // The mode parameter header, any block descriptors (nothing in them to
     // change), then the pages: only audio control's can be set.
     const bool six = c[0] == OP_MODE_SELECT_6;
@@ -600,6 +642,7 @@ const char* name(uint8_t opcode) {
         case OP_GET_EVENT_STATUS: return "GET_EVENT";
         case OP_MODE_SENSE_10: return "MODE_SENSE_10";
         case OP_READ_12: return "READ_12";
+        case OP_BAY: return "BAY";
         case OP_SET_CD_SPEED: return "SET_CD_SPEED";
         default: return "?";
     }

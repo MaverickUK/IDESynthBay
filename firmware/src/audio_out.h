@@ -28,6 +28,13 @@ void toggleTone();
 // which owns the link's asking side: not while the host plays audio.
 void playNext();
 void stopPlaying();
+// For the control program: whether this board plays CDs, READ SUB-CHANNEL's
+// audio status, the track (0: none), the disc's tracks and the master volume.
+struct Playing {
+    bool available;
+    uint8_t status, track, tracks, master;
+};
+Playing playing();
 // From loop(), once a millisecond: at most one chunk read from the card.
 void service();
 // For `s`: " audio=..."

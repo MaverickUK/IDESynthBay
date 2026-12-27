@@ -183,7 +183,6 @@ extern BlockSource* g_device1_disk;
 extern const char* g_device1_kind;  // "none", "image" or "folder"
 void editConfig(const char* line);       // console `E`
 void printConfig();                      // console `S`
-void startDiscChange(const char* name);  // console `M`
 
 // The activity classifier, the link and seek timing (core 0)
 extern activity::Classifier g_activity;

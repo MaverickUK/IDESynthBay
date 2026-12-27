@@ -478,6 +478,27 @@ TEST(cd_mode_select_through_the_drive) {
     }
 }
 
+TEST(cd_bay_command) {
+    mmc::State st;  // with or without audio, or a disc
+    const mmc::Disc none{0};
+    Run r = run({mmc::OP_BAY, 'I', 'S', 'B', mmc::BAY_HELLO, 0, 0, 0, 32}, none, st);
+    CHECK_EQ(r.data.size(), 32u);
+    CHECK(std::memcmp(r.data.data(), "ISB\1\0\0\0\0000.", 10) == 0);
+    CHECK(failedWith(run({mmc::OP_BAY}, none, st), st, mmc::SENSE_BAD_OPCODE));
+    CHECK(failedWith(run({mmc::OP_BAY, 'I', 'S', 'B', 99}, none, st), st, mmc::SENSE_BAD_FIELD));
+    CHECK(failedWith(run({mmc::OP_BAY, 'I', 'S', 'B', mmc::BAY_CHECK, 0, 0, 1, 1}, none, st), st, mmc::SENSE_BAD_FIELD));
+    r = run({mmc::OP_BAY, 'I', 'S', 'B', mmc::BAY_CHECK, 0, 0, 0, 64}, none, st);
+    CHECK(r.reply.kind == mmc::Reply::Kind::Take);
+    CHECK_EQ(r.reply.bytes, 64);
+    const uint8_t p[12] = {mmc::OP_BAY, 'I', 'S', 'B', mmc::BAY_CHECK, 0, 0, 0, 64};
+    uint8_t d[64];
+    for (unsigned i = 0; i < 64; ++i) d[i] = uint8_t(i * 7 + 3);
+    CHECK(mmc::parameters(p, d, 64, st).kind == mmc::Reply::Kind::Good);
+    d[63] ^= 1;
+    CHECK(mmc::parameters(p, d, 64, st).kind == mmc::Reply::Kind::Error);
+    CHECK_EQ(st.sense.asc, 0x26);
+}
+
 TEST(cd_player_volume) {
     Rig rig;
     // A disc of one steady level, left 8000, right -4000
@@ -519,6 +540,16 @@ TEST(cd_player_volume) {
     play(l, r);
     CHECK(std::fabs(l - 2000) < 5 && std::fabs(r) < 5);
     rig.link.setVolume(Volume{});
+    play(l, r);
+    CHECK(std::fabs(l - 8000) < 5 && std::fabs(r + 4000) < 5);
+    rig.link.setMaster(64);  // the control program's, on top
+    play(l, r);
+    CHECK(std::fabs(l - 2000) < 5 && std::fabs(r + 1000) < 5);
+    rig.link.setVolume(Volume{1, 128, 2, 0});
+    play(l, r);
+    CHECK(std::fabs(l - 8000.0 * 32 / 256) < 5 && std::fabs(r) < 5);
+    rig.link.setVolume(Volume{});
+    rig.link.setMaster(255);
     play(l, r);
     CHECK(std::fabs(l - 8000) < 5 && std::fabs(r + 4000) < 5);
     CHECK(biggest_step <= 3);  // of 1,134: no clicks
@@ -708,6 +739,7 @@ void run_cd_audio_tests() {
     RUN(cd_audio_mode_pages);
     RUN(cd_mode_select_sets_the_volume);
     RUN(cd_mode_select_through_the_drive);
+    RUN(cd_bay_command);
     RUN(cd_player_volume);
     RUN(cd_player_plays_every_sample);
     RUN(cd_player_rides_out_a_slow_card);
