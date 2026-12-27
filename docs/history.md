@@ -4,7 +4,7 @@ From a dev board on a breadboard to a PCB of its own. Back to the [README](../RE
 
 ## The names
 
-It started as **HDD Synth Pro**: an HDD Synth that *is* the drive rather than one that listens to it. It became **IDE Synth Bay** once it served CD-ROM drives as well as hard disks. The firmware's own messages, file names and the drive's IDENTIFY model (`HDDSYNTH PROTO`) keep the first name, so existing setups and tools keep working.
+It started as **HDD Synth Pro**: an HDD Synth that *is* the drive rather than one that listens to it. It became **IDE Synth Bay** once it served CD-ROM drives as well as hard disks. The firmware's own messages and file names keep the first name, so existing setups and tools keep working. The drive called itself `HDDSYNTH PROTO` until 0.37.0-dev.7, and `IDE Synth Bay` since.
 
 The logo? "BAY" is meant to be an IDE cable, with pin 1 being red :)
 

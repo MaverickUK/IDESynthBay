@@ -75,7 +75,7 @@ constexpr unsigned PIN_BUS_EN_N = 41;
 // PCB rev 0.4 (docs/pcb-rev04.md; unconnected on rev 0.3 and the BB48).
 // board.cpp tells the boards apart by SD_PWR# and touches these only on
 // rev 0.4: SD_PWR#, DASP# (the case light) and reads of PDIAG# and CSEL;
-// audio and the PSRAM aren't used yet. DASP#, PDIAG# and CSEL go through the bus
+// audio_out.cpp the audio pins and psram.cpp the PSRAM. DASP#, PDIAG# and CSEL go through the bus
 // switches like the rest of the bus, with 10k pull-ups on the RP2350's side:
 // DASP# and PDIAG# open drain, CSEL read at reset (low = device 0). SD_PWR#
 // is the microSD's power switch, pulled down on the board, so the card is
@@ -171,6 +171,10 @@ constexpr uint32_t WAKE_BUSY_US = 50;
 // a block, clearing any interrupt, and then waits for INTRQ: with write-behind
 // the next block could be wanted at once, and it would wait forever.
 constexpr uint32_t DATA_OUT_BSY_US = 10;
+
+// The register table: BSY for at least this long after every command and every
+// block, either way, for the same reason (table_rules.h).
+constexpr uint32_t TABLE_BSY_US = 10;
 
 // The BB48's LED is the drive's activity light: lit while a command runs, and
 // for at least this long, so a command of a few microseconds still shows.

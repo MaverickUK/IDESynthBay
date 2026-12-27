@@ -108,7 +108,13 @@ size_t formatRun(const TraceRun& run, char* buf, size_t size) {
             break;
         case TraceKind::CommandStart: {
             uint8_t command = uint8_t(e.extra);
-            const char* name = command == 0xA0 ? mmc::name(uint8_t(e.extra >> 24)) : commandName(command);
+            const uint8_t packet = uint8_t(e.extra >> 24);
+            const char* name = command == 0xA0 ? mmc::name(packet) : commandName(command);
+            char unknown[8];
+            if (command == 0xA0 && name[0] == '?') {  // a packet it doesn't handle: its opcode
+                std::snprintf(unknown, sizeof unknown, "?%02x", unsigned(packet));
+                name = unknown;
+            }
             n = std::snprintf(buf, size, "CMD %lu %02x %s %lu %lu%s\n", (unsigned long)e.time_us,
                               (unsigned)command, name, (unsigned long)e.pins,
                               (unsigned long)commandCount(e), e.unit ? " d1" : "");

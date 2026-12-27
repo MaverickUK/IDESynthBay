@@ -138,6 +138,11 @@ bool g_seek_on = true;
 void beginSeekTiming() {
     uint32_t sectors = g_disk->sectors();
     g_seek.setGeometry(sectors, startGeometry(driveIdentity()).sectors_per_track);
+    setSeekTiming(g_config.seek_timing);
+}
+
+void setSeekTiming(const seek_timing::Setting& setting) {
+    g_config.seek_timing = setting;
     if (g_config.seek_timing.source == seek_timing::Source::Preset) {
         DriveParams p;
         drivePreset(g_config.seek_timing.preset, p);

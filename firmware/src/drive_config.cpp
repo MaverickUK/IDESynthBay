@@ -5,6 +5,8 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <new>
 
 namespace drive_config {
 
@@ -47,8 +49,15 @@ bool equalsNoCase(Span s, const char* word) {
 const char* commentStart(Span line) {
     Span t = trim(line);
     if (!t.empty() && *t.begin == ';') return t.begin;
-    for (const char* p = line.begin; p < line.end; ++p)
+    char last = 0;  // the last character that isn't a space
+    for (const char* p = line.begin; p < line.end; ++p) {
         if (*p == '#' && (p == line.begin || isSpace(p[-1]))) return p;
+        if (*p == '"' && last == '=') {  // a quoted value: a # in it is its own
+            const char* close = static_cast<const char*>(std::memchr(p + 1, '"', size_t(line.end - p - 1)));
+            if (close) p = close;
+        }
+        if (!isSpace(*p)) last = *p;
+    }
     return line.end;
 }
 
@@ -186,6 +195,7 @@ void defaults(Config& out) {
     out.sd_high_speed = DEFAULT_SD_HIGH_SPEED;
     out.geometry = Geometry{};
     out.seek_timing = seek_timing::Setting{};
+    out.cd_volume = 100;
     out.warning_count = 0;
 }
 
@@ -222,6 +232,19 @@ bool parseOnOff(Span v, bool& on) {
     return false;
 }
 
+// 0 to 100
+bool parsePercent(Span v, uint8_t& out) {
+    unsigned n = 0;
+    if (v.empty() || v.size() > 3) return false;
+    for (const char* p = v.begin; p != v.end; ++p) {
+        if (*p < '0' || *p > '9') return false;
+        n = n * 10 + unsigned(*p - '0');
+    }
+    if (n > 100) return false;
+    out = uint8_t(n);
+    return true;
+}
+
 // auto, or C/H/S: cylinders 1-16383, heads 1-16, sectors 1-63 (IDENTIFY's limits).
 bool parseGeometry(Span v, Geometry& g) {
     if (equalsNoCase(v, "auto")) return g = Geometry{}, true;
@@ -252,7 +275,7 @@ bool isKey(const char* key) {
     Span k{key, key + std::strlen(key)};
     if (equalsNoCase(k, "device0") || equalsNoCase(k, "image") || equalsNoCase(k, "device1") ||
         equalsNoCase(k, "mode") || equalsNoCase(k, "seek_timing") || equalsNoCase(k, "geometry") ||
-        equalsNoCase(k, "cdrom") || equalsNoCase(k, "bus"))
+        equalsNoCase(k, "cdrom") || equalsNoCase(k, "bus") || equalsNoCase(k, "cd_volume"))
         return true;
     for (const Switch& s : SWITCHES)
         if (equalsNoCase(k, s.key)) return true;
@@ -263,7 +286,8 @@ void parse(const char* text, size_t len, Config& out) {
     defaults(out);
     // `image` is device0's old name: device0 counts over it, whichever comes first.
     bool seen_device0 = false, seen_image = false, seen_device1 = false, seen_mode = false,
-         seen_seek_timing = false, seen_geometry = false, seen_cdrom = false, seen_dma = false, seen_bus = false;
+         seen_seek_timing = false, seen_geometry = false, seen_cdrom = false, seen_dma = false, seen_bus = false,
+         seen_cd_volume = false;
     auto setDevice0 = [&](int n, const Line& l) {
         if (!validImageName(l.value)) {
             warn(out, "line %d: device0 '%.*s' isn't a file name in the root folder; ignored%s", n, l.value);
@@ -343,6 +367,11 @@ void parse(const char* text, size_t len, Config& out) {
             seen_seek_timing = true;
             if (!seek_timing::parseSetting(l.value.begin, l.value.size(), out.seek_timing))
                 warn(out, "line %d: seek_timing '%.*s' isn't off, synth or a preset; ignored%s", n, l.value);
+        } else if (equalsNoCase(l.key, "cd_volume")) {
+            if (seen_cd_volume) warn(out, "line %d: '%.*s' is set again; this one counts%s", n, l.key);
+            seen_cd_volume = true;
+            if (!parsePercent(l.value, out.cd_volume))
+                warn(out, "line %d: cd_volume '%.*s' isn't 0 to 100; ignored%s", n, l.value);
         } else if (equalsNoCase(l.key, "geometry")) {
             if (seen_geometry) warn(out, "line %d: '%.*s' is set again; this one counts%s", n, l.key);
             seen_geometry = true;
@@ -455,6 +484,43 @@ size_t setKey(const char* text, size_t len, const char* key, const char* value, 
     return (n > 0 && size_t(n) < size) ? size_t(n) : 0;
 }
 
+size_t setFromHost(const char* text, size_t len, const char* key, const char* value, char* out, size_t size) {
+    const bool cdrom = std::strcmp(key, "cdrom") == 0, seek = std::strcmp(key, "seek_timing") == 0,
+               volume = std::strcmp(key, "cd_volume") == 0;
+    const size_t value_len = std::strlen(value);
+    if ((!cdrom && !seek && !volume) || !value_len || value_len > MAX_NAME) return 0;
+    for (const char* p = value; *p; ++p)
+        if (static_cast<unsigned char>(*p) < ' ' || *p == '"') return 0;
+    if (cdrom && equalsNoCase(Span{value, value + value_len}, NO_IMAGE)) return 0;  // that's the test disc
+    char quoted[MAX_NAME + 3];  // a name may have a # or spaces in it
+    std::snprintf(quoted, sizeof quoted, cdrom ? "\"%s\"" : "%s", value);
+    const size_t n = setKey(text, len, key, quoted, out, size);
+    if (!n) return 0;
+    std::unique_ptr<Config[]> c(new (std::nothrow) Config[2]);  // off core 0's small stack
+    if (!c) return 0;
+    const Config &before = c[0], &after = c[1];
+    parse(text, len, c[0]);
+    parse(out, n, c[1]);
+    seek_timing::Setting wanted_seek;
+    uint8_t wanted_volume = 0;
+    if (cdrom && std::strcmp(after.cdrom, value) != 0) return 0;
+    if (seek && (!seek_timing::parseSetting(value, value_len, wanted_seek) ||
+                 std::strcmp(seek_timing::settingName(after.seek_timing), seek_timing::settingName(wanted_seek)) != 0))
+        return 0;
+    if (volume && (!parsePercent(Span{value, value + value_len}, wanted_volume) || after.cd_volume != wanted_volume)) return 0;
+    for (const Switch& s : SWITCHES)
+        if (before.*s.field != after.*s.field) return 0;
+    const bool same = std::strcmp(before.device0, after.device0) == 0 && std::strcmp(before.device1, after.device1) == 0 &&
+                      (cdrom || std::strcmp(before.cdrom, after.cdrom) == 0) && before.mode == after.mode &&
+                      before.bus == after.bus && before.dma_auto == after.dma_auto &&
+                      before.geometry.cylinders == after.geometry.cylinders && before.geometry.heads == after.geometry.heads &&
+                      before.geometry.sectors_per_track == after.geometry.sectors_per_track &&
+                      (seek || std::strcmp(seek_timing::settingName(before.seek_timing),
+                                           seek_timing::settingName(after.seek_timing)) == 0) &&
+                      (volume || before.cd_volume == after.cd_volume);
+    return same ? n : 0;
+}
+
 namespace {
 
 // True unless `name` is `none`, in any case.
@@ -492,6 +558,34 @@ bool device0IsCdrom(const Config& c) { return namesCdrom(c.device0); }
 const char* device0Disc(const Config& c) { return discFor(c, c.device0); }
 bool device1IsCdrom(const Config& c) { return namesCdrom(c.device1); }
 const char* device1Disc(const Config& c) { return discFor(c, c.device1); }
+
+bool isExternal(const char* name) { return equalsNoCase(Span{name, name + std::strlen(name)}, EXTERNAL); }
+
+Sharing share(Config& c) {
+    Sharing s;
+    const bool ext0 = isExternal(c.device0), ext1 = isExternal(c.device1);
+    if (ext0 && ext1) {
+        std::snprintf(c.device0, sizeof c.device0, "%s", DEFAULT_IMAGE);
+        c.device1[0] = 0;
+        s.note = "device0 and device1 can't both be external: neither is";
+        return s;
+    }
+    if (ext1) {
+        c.device1[0] = 0;
+        s.external = 1;
+        s.self = 0;
+        return s;
+    }
+    if (!ext0) return s;
+    s.external = 0;
+    s.self = Sharing::SILENT;
+    if (device1IsCdrom(c)) return s;  // the CD-ROM as device 1, no disk of ours
+    if (!hasDevice1(c)) return s;
+    std::snprintf(c.device0, sizeof c.device0, "%s", c.device1);
+    c.device1[0] = 0;
+    s.self = 1;
+    return s;
+}
 
 const char* defaultFile() {
     return "# HDDSynthPro settings. Changes take effect when the drive restarts.\r\n"
@@ -579,7 +673,10 @@ const char* defaultFile() {
            "# The CD-ROM drive's disc (device0 = cdrom or device1 = cdrom): an ISO,\r\n"
            "# or a CUE sheet and its BIN (the data track), in the root folder, read-only.\r\n"
            "# none: the built-in test disc.\r\n"
-           "cdrom = HDDSYNTH.ISO\r\n";
+           "cdrom = HDDSYNTH.ISO\r\n"
+           "\r\n"
+           "# How loud its music plays, 0 to 100 (the PCB's CD audio header).\r\n"
+           "cd_volume = 100\r\n";
 }
 
 }  // namespace drive_config

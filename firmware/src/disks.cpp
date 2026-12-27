@@ -43,7 +43,12 @@
 #include <new>
 #include <type_traits>
 #include "block_source.h"
+#include "audio_out.h"
 #include "cue_sheet.h"
+#include "disc_change.h"
+#include "host_settings.h"
+#include "tools_disc.h"
+#include "board.h"
 #include "bus_observer.h"
 #include <hardware/watchdog.h>
 #include "fetch_mailbox.h"
@@ -152,6 +157,10 @@ static void useTestDisk() {
 // HDDSYNTH.INI (drive_config.h) as read at boot, and what came of it. Boot
 // messages go out before USB serial is connected, so console `S` shows them.
 drive_config::Config g_config;
+// `cdrom` as HDDSYNTH.INI has it now: g_config's stays what the drive started
+// with, as the disc's name points into it.
+static char g_saved_disc[drive_config::MAX_NAME + 1];
+static drive_config::Sharing g_sharing;  // chooseDisk: sharing the cable with a real drive
 const char* g_config_state = "none";  // "none", "present" or "truncated"
 const char* g_image_name = "-";        // the image being served
 static char g_image_note[96] = "";            // why the configured image isn't
@@ -174,11 +183,50 @@ static char g_image_note[96] = "";            // why the configured image isn't
     return true;
 }
 
+// A disc's tracks, if the board can play audio and the BIN holds audio tracks:
+// on the heap while the disc is in. Dropped only when core 1 has none in its
+// drive (at boot, or once it has confirmed a disc change).
+static CdTracks g_tracks;
+static CdTrack* g_track_list = nullptr;
+
+static void dropTracks() {
+    g_disc_tracks.store(nullptr, std::memory_order_relaxed);
+    audio_out::setDisc(nullptr);
+    sd_card::closeAudio();
+    std::free(g_track_list);
+    g_track_list = nullptr;
+}
+
+static void loadTracks(const char* text, size_t len, uint64_t file_bytes, const char* bin) {
+    if (!audio_out::link()) return;  // no audio output: the data alone, as ever
+    g_track_list = static_cast<CdTrack*>(std::malloc(CD_MAX_TRACKS * sizeof(CdTrack)));
+    const char* why = "no memory";
+    if (g_track_list && cue_sheet::listTracks(text, len, file_bytes, g_track_list, g_tracks, why)) {
+        if (g_tracks.count == 1) {  // data alone
+            dropTracks();
+            return;
+        }
+        if (sd_card::openAudio(bin)) {
+            audio_out::setDisc(&g_tracks);
+            Serial.printf("# %u tracks, %lu frames in all\n", unsigned(g_tracks.count), (unsigned long)g_tracks.lead_out);
+            return;
+        }
+        why = "the BIN can't be opened again";
+    }
+    dropTracks();
+    Serial.printf("# no audio tracks: %s\n", why);
+}
+
 // A CD-ROM's disc from the card, read-only: an ISO as it is, or a CUE
 // sheet's data track from its BIN (cue_sheet.h). In device 0's image slot for
 // `device0 = cdrom`, device 1's for `device1 = cdrom` (never both: a CD-ROM
 // as device 0 has no device 1). nullptr if it can't be used, with why.
 static BlockSource* openCdDisc(const char* name, const char*& why, uint8_t unit) {
+    dropTracks();
+    if (strcasecmp(name, "tools") == 0) {
+        static ToolsDisc tools;
+        return &tools;
+    }
     auto open = unit ? sd_card::openDevice1Image : sd_card::openImage;
     if (!cue_sheet::isCueName(name)) {
         ImageFile* file = open(name, Serial, true);
@@ -190,8 +238,15 @@ static BlockSource* openCdDisc(const char* name, const char*& why, uint8_t unit)
         if (!iso.sectors()) why = "empty";
         return iso.sectors() ? &iso : nullptr;
     }
-    static_assert(cue_sheet::MAX_TEXT <= scratch::SIZE);
-    char* const text = scratch::b;  // only until this returns: the sheet's fields are copied out
+    struct Text {  // the sheet, only until this returns: its fields are copied out
+        char* const p = static_cast<char*>(std::malloc(cue_sheet::MAX_TEXT));
+        ~Text() { std::free(p); }
+    } buffer;
+    char* const text = buffer.p;
+    if (!text) {
+        why = "no memory for the sheet";
+        return nullptr;
+    }
     size_t len = 0;
     bool truncated = false;
     if (!sd_card::readFileStart(name, text, cue_sheet::MAX_TEXT, len, truncated, why, Serial)) return nullptr;
@@ -222,6 +277,7 @@ static BlockSource* openCdDisc(const char* name, const char*& why, uint8_t unit)
     Serial.printf("# %s: %s, track 1 of %u%s (%lu-byte frames from byte %lu), %lu frames\n", name, sheet.file,
                   unsigned(sheet.tracks), truncated ? "+" : "", (unsigned long)sheet.track.stride, (unsigned long)sheet.track.data_offset,
                   (unsigned long)(raw.sectors() / atapi::SECTORS_PER_FRAME));
+    loadTracks(text, len, file->size(), sheet.file);
     return &raw;
 }
 
@@ -366,7 +422,16 @@ void chooseDisk() {
         drive_config::parse(text, len, g_config);
         g_config_state = truncated ? "truncated" : "present";
     }
+    std::snprintf(g_saved_disc, sizeof g_saved_disc, "%s", g_config.cdrom);
+    if (cd_audio::Link* audio = audio_out::link()) audio->setMaster(drive_config::volumeLevel(g_config.cd_volume));
     sd_card::setHighSpeed(g_config.sd_high_speed);  // before the image opens, so it's read at the new speed
+    // Sharing the cable with a real drive: our disk named as device0 from here.
+    g_sharing = drive_config::share(g_config);
+    if (g_sharing.self == 1 && sd_card::mounted() && sd_card::isFolder(g_config.device0)) {
+        g_sharing.note = "device1: a folder is served only beside device 0's image";
+        g_sharing.self = drive_config::Sharing::SILENT;
+        std::snprintf(g_config.device0, sizeof g_config.device0, "%s", drive_config::EXTERNAL);
+    }
     const char* why = "";
     if (drive_config::device0IsCdrom(g_config) && !benchRequested()) {
         chooseCdrom0();  // console `J` still serves the bench image, as a hard disk
@@ -376,6 +441,9 @@ void chooseDisk() {
         // no card: the welcome disk, without waiting for the card again
     } else if (benchRequested()) {
         if (useImage(sd_card::BENCH_IMAGE_NAME, why)) g_disk_name = "bench";
+    } else if (drive_config::isExternal(g_config.device0)) {
+        g_disk = &g_no_disc;  // a real drive is device 0 and we have no disk: nothing to serve
+        g_disk_name = "none";
     } else if (!drive_config::servesImage(g_config)) {
         useTestDisk();  // device0 = none: the card left alone
     } else if (useImage(g_config.device0, why)) {
@@ -466,7 +534,8 @@ void chooseDisk() {
     // after device 1's image, folder or disc is open (with device 0 on the
     // test disk the card would otherwise be parked under them).
     sd_card::sharePio();
-    // A CD-ROM, as device 0 or 1, runs on ide_bus (as console `P i`), never the
+    // A CD-ROM, as device 0 or 1, runs on the register table if that's chosen
+    // (0.37.0-dev.8), else on ide_bus (as console `P i`), never the
     // data lane (written for the hard disk's 256-word blocks). On early answers
     // hdcd::Device answers too slowly (Status held 1.8-2.4 us): the USB
     // adapter's register check after RESET# never passed, so it never detected
@@ -477,13 +546,24 @@ void chooseDisk() {
     // iordy_watchdog on PCI hosts, which released IORDY mid-read on the
     // Evesham about once in 2.5 million data words, so the host latched DD
     // before the drive drove it (docs/atapi.md).
-    if (g_device0_cdrom || g_device1_cdrom) g_table.store(false);  // the register table is the hard disk's, so far
+    // Sharing: `T` or `J` serve their disk as device 1 beside a real device 0.
+    if (g_sharing.self == drive_config::Sharing::SILENT && g_disk != &g_no_disc && !g_device1_cdrom)
+        g_sharing.self = 1;
+    // Sharing: the register table can't stop answering for the other device
+    // in time (docs/cable-sharing.md), so ide_bus, early answers or the lane.
+    if (g_sharing.external != drive_config::Sharing::OFF) {
+        g_table.store(false);
+        g_external_unit = g_sharing.external;
+        g_share_self = g_sharing.self;
+        ide_bus::setSharing(true);  // read by core 1 after g_disk_chosen
+    }
     if ((g_device0_cdrom || g_device1_cdrom) && busRequested() != 'e') {
         g_no_lane.store(true);
         g_early.store(false);
         g_bus_auto.store(false);  // a CD-ROM runs ide_bus: nothing to switch
     }
     g_disk_sectors.store(g_disk->sectors(), std::memory_order_relaxed);
+    g_disc_tracks.store(g_track_list ? &g_tracks : nullptr, std::memory_order_relaxed);
     g_disk_chosen.store(true, std::memory_order_release);  // after the mode and device 1: core 1 reads them
 }
 
@@ -491,8 +571,11 @@ void chooseDisk() {
 enum class DiscStep : uint8_t { None, Ejecting, Inserting };
 static DiscStep g_disc_step = DiscStep::None;
 static char g_disc_next[drive_config::MAX_NAME + 1];
+static uint8_t g_disc_result = 0;     // disc_change::Report's
+static const char* g_disc_why = "";
 
 static void requestDisc(uint32_t sectors) {
+    g_disc_tracks.store(sectors && g_track_list ? &g_tracks : nullptr, std::memory_order_relaxed);
     g_disc_sectors.store(sectors, std::memory_order_relaxed);
     g_disc_seq.fetch_add(1, std::memory_order_release);
 }
@@ -501,6 +584,7 @@ static void requestDisc(uint32_t sectors) {
 // generated test disc), or an ISO on the card, read-only. Returns its sectors,
 // 0 for none (or an ISO that can't be used, which it says why).
 static uint32_t openDisc(const char* name) {
+    dropTracks();
     const bool none = strcasecmp(name, "none") == 0, test = strcasecmp(name, "test") == 0;
     if (g_device0_cdrom) {
         g_test_disk = false;
@@ -516,6 +600,7 @@ static uint32_t openDisc(const char* name) {
             g_disk_name = "disc";
         } else if (!none) {
             Serial.printf("# DISC %s: %s\n", name, why);
+            g_disc_why = why;
         }
         return g_disk->sectors();
     }
@@ -529,26 +614,35 @@ static uint32_t openDisc(const char* name) {
         if ((g_device1_disk = openCdDisc(name, why, 1)))
             g_device1_disc = g_disc_next;
         else
-            Serial.printf("# DISC %s: %s\n", name, why);
+            Serial.printf("# DISC %s: %s\n", name, g_disc_why = why);
     }
     uint32_t sectors = g_device1_disk ? g_device1_disk->sectors() : 0;
     g_device1_sectors.store(sectors, std::memory_order_relaxed);
     return sectors;
 }
 
-void startDiscChange(const char* name) {
+bool disc_change::start(const char* name) {
     if (!g_device0_cdrom && !g_device1_cdrom) {
         Serial.println("# DISC: no CD-ROM drive (device0 = cdrom or device1 = cdrom gives one)");
-        return;
+        return false;
     }
     if (g_disc_step != DiscStep::None) {
         Serial.println("# DISC: a change is already under way");
-        return;
+        return false;
     }
     std::snprintf(g_disc_next, sizeof g_disc_next, "%s", name);
     requestDisc(0);  // out first: core 1 confirms once nothing for the old disc is under way
     g_disc_step = DiscStep::Ejecting;
+    g_disc_why = "";
     Serial.printf("# DISC ejecting, then %s\n", g_disc_next);
+    return true;
+}
+
+disc_change::Report disc_change::report() {
+    const bool changing = g_disc_step != DiscStep::None;
+    const bool in = g_device0_cdrom ? g_disk->sectors() != 0 : g_device1_disk != nullptr;
+    return Report{changing, g_disc_result, changing ? g_disc_next : !in ? "" : g_device0_cdrom ? g_image_name : g_device1_disc,
+                  g_disc_why};
 }
 
 void serviceDiscChange() {
@@ -561,12 +655,68 @@ void serviceDiscChange() {
             g_disc_step = DiscStep::Inserting;
             return;
         }
+        g_disc_result = strcasecmp(g_disc_next, "none") == 0 ? 1 : 2;
         Serial.println("DISC none");
     } else {
+        g_disc_result = 1;
         Serial.printf("DISC %s frames=%lu\n", g_disc_next,
                       (unsigned long)(g_disc_sectors.load(std::memory_order_relaxed) / atapi::SECTORS_PER_FRAME));
     }
     g_disc_step = DiscStep::None;
+}
+
+// ---- host_settings ----
+
+static struct {
+    bool saving = false;
+    uint8_t result = 0;
+    char key[16], value[drive_config::MAX_NAME + 1];
+} g_host_setting;
+
+bool host_settings::start(const char* key, const char* value) {
+    if (g_host_setting.saving || strlen(key) >= sizeof g_host_setting.key || strlen(value) >= sizeof g_host_setting.value)
+        return false;
+    std::snprintf(g_host_setting.key, sizeof g_host_setting.key, "%s", key);
+    std::snprintf(g_host_setting.value, sizeof g_host_setting.value, "%s", value);
+    g_host_setting.saving = true;
+    return true;
+}
+
+static bool saveHostSetting(const char* key, const char* value) {
+    char* const text = scratch::a;
+    char* const edited = scratch::b;
+    size_t len = 0;
+    bool truncated = false;
+    // Never without the file: a new one of defaults could name another disk
+    if (!sd_card::readConfig(text, drive_config::MAX_FILE, len, truncated, Serial) || truncated) return false;
+    const size_t n = drive_config::setFromHost(text, len, key, value, edited, drive_config::MAX_FILE);
+    if (!n || !sd_card::writeConfig(edited, n, Serial)) return false;
+    if (strcmp(key, "cdrom") == 0) {
+        std::snprintf(g_saved_disc, sizeof g_saved_disc, "%s", value);
+    } else if (strcmp(key, "cd_volume") == 0) {
+        g_config.cd_volume = uint8_t(atoi(value));
+        if (cd_audio::Link* audio = audio_out::link()) audio->setMaster(drive_config::volumeLevel(g_config.cd_volume));
+    } else {
+        seek_timing::Setting s;
+        if (seek_timing::parseSetting(value, strlen(value), s)) setSeekTiming(s);
+    }
+    return true;
+}
+
+void host_settings::service() {
+    if (!g_host_setting.saving) return;
+    const uint32_t began = millis();
+    const bool ok = saveHostSetting(g_host_setting.key, g_host_setting.value);
+    Serial.printf("# SETTING from the host: %s = %s, %s, %lu ms\n", g_host_setting.key, g_host_setting.value,
+                  ok ? "saved" : "not saved", (unsigned long)(millis() - began));
+    g_host_setting.result = ok ? 1 : 2;
+    g_host_setting.saving = false;
+}
+
+host_settings::Report host_settings::report() {
+    const char* drive = g_device0_cdrom ? g_config.device0 : g_config.device1;
+    return Report{g_host_setting.saving, g_host_setting.result, g_config.cd_volume, strcasecmp(drive, "cdrom") == 0,
+                  g_saved_disc, seek_timing::settingName(g_config.seek_timing)};
 }
 
 // Console `E`: sets one setting in HDDSYNTH.INI from "key = value", keeping
@@ -603,7 +753,7 @@ void editConfig(const char* line) {
     }
     size_t n = drive_config::setKey(text, len, key, value, edited, drive_config::MAX_FILE);
     if (n == 0) {
-        Serial.printf("# E: '%s' isn't a setting (image, mode, dma, write_behind, write_back, write_back_psram, read_ahead, activity_link, seek_timing, isa, early_answers, iordy, register_table, sd_high_speed, geometry), "
+        Serial.printf("# E: '%s' isn't a setting (image, mode, dma, write_behind, write_back, write_back_psram, read_ahead, activity_link, seek_timing, isa, early_answers, iordy, register_table, sd_high_speed, geometry, cdrom, cd_volume), "
                       "or the file would be too long\n", key);
         return;
     }
@@ -652,6 +802,24 @@ void printConfig() {
     } else if (g_device1_note[0]) {
         Serial.printf("CONFIG device1 not used: %s\n", g_device1_note);
     }
+    if (g_sharing.note[0]) Serial.printf("CONFIG warning: %s\n", g_sharing.note);
+    if (g_sharing.external != drive_config::Sharing::OFF) {
+        // CSEL low: the cable says device 0 (a cable-select cable's master end)
+        const int csel = board::cselLevel();
+        const char* ours = g_device0_cdrom   ? "cdrom0"
+                           : g_device1_cdrom ? "cdrom1"
+                           : g_sharing.self == 0 ? "disk0"
+                           : g_sharing.self == 1 ? "disk1"
+                                                 : "none";
+        Serial.printf("CONFIG sharing external=device%u ours=%s csel=%s", unsigned(g_sharing.external), ours,
+                      csel < 0 ? "n/a" : csel ? "device1" : "device0");
+        if (g_handshake_ms == HANDSHAKE_NOT_STARTED) Serial.print(" handshake_ms=n/a\n");
+        else Serial.printf(" handshake_ms=%lu\n", (unsigned long)g_handshake_ms);
+        // A cable-select cable that disagrees with the role (a plain cable grounds
+        // CSEL at both ends, so it can't tell; only the warning, the settings rule)
+        if (csel >= 0 && unsigned(csel) == g_sharing.external)
+            Serial.printf("CONFIG warning: CSEL says this drive is device %d, the real drive's place (fine on a plain cable)\n", csel);
+    }
     Serial.printf("CONFIG dmarq=%s dma=%s write_behind=%s write_back=%s read_ahead=%s activity_link=%s isa=%s early_answers=%s iordy=%s register_table=%s\n",
                   g_dmarq_wired.load() ? "wired" : "absent", g_config.dma_auto ? "auto" : drive_config::onOff(g_config.dma),
                   drive_config::onOff(g_config.write_behind), drive_config::onOff(g_config.write_back),
@@ -668,7 +836,6 @@ void printConfig() {
                                                  : "offered once bus = auto has learned the PC");
     if (g_config.register_table && !g_table.load()) {
         const char* why = busRequested() ? "the console's bus program (P) is used instead"
-                          : (g_device0_cdrom || g_device1_cdrom) ? "a CD-ROM is configured, so ide_bus runs"
                           : g_config.isa ? "isa = on keeps its own program"
                                          : "not started";
         Serial.printf("CONFIG register_table not used: %s\n", why);
@@ -687,8 +854,9 @@ void printConfig() {
     if (busRequested())
         Serial.printf("CONFIG bus program set from the console (P%c) until a power cycle\n", busRequested());
     if (g_device0_cdrom || g_device1_cdrom)
-        Serial.printf(g_early.load() ? "CONFIG with a CD-ROM as device %d on early answers (console P e): the USB adapter can't detect it\n"
-                                     : "CONFIG with a CD-ROM as device %d, ide_bus\n",
+        Serial.printf(g_table.load() ? "CONFIG with a CD-ROM as device %d, the register table\n"
+                      : g_early.load() ? "CONFIG with a CD-ROM as device %d on early answers (console P e): the USB adapter can't detect it\n"
+                                       : "CONFIG with a CD-ROM as device %d, ide_bus\n",
                       g_device0_cdrom ? 0 : 1);
     {
         Geometry g = startGeometry(driveIdentity());

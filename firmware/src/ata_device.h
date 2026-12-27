@@ -26,6 +26,7 @@
 //      command completes with an interrupt.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 
 #include "identify.h"
@@ -168,6 +169,23 @@ public:
     explicit Device(const IdentifyInfo& info, const IdentifyInfo* device1 = nullptr);
     bool hasDevice1() const { return has_device1_; }
 
+    // Sharing the cable with a real drive (docs/cable-sharing.md): the other
+    // device is a real drive, and ours answers only as device `self` (0 or
+    // 1), or not at all (SELF_NONE: the CD-ROM beside it is ours, not this
+    // disk). Before the device is used, and only without a device 1 of our
+    // own. While the real drive is selected the device answers nothing
+    // (externalSelected(): core 1 drives no DD lines), never drives INTRQ and
+    // runs no commands (EXECUTE DEVICE DIAGNOSTIC aside, which both run).
+    static constexpr uint8_t SELF_NONE = 2;
+    void setExternal(uint8_t self) {
+        if (has_device1_) return;
+        self_ = self;
+        external_ = true;
+        absent_selected_ = self_ != 0;  // device 0 is selected after a reset
+    }
+    __attribute__((always_inline)) bool externalSelected() const { return external_ && absent_selected_; }
+    uint8_t self() const { return self_; }
+
     // ---- Bus side -----------------------------------------------------------
 
     // Host reads a register. Reading DATA during a data-in transfer returns
@@ -295,6 +313,10 @@ public:
     // completed, so the two are equal whenever no command is running: the
     // activity LED and the HDD Synth link's busy flag rely on it.
     uint32_t commandsStarted() const { return commands_started_; }
+    // SRST released or EXECUTE DEVICE DIAGNOSTIC run: the soft resets after
+    // which device 1 asserts PDIAG# again (sharing the cable, read by core 0's
+    // handshake). Atomic for that: core 1 writes it.
+    const std::atomic<uint32_t>& softResets() const { return soft_resets_; }
     uint32_t commandsCompleted() const { return commands_completed_; }
     const CommandInfo& lastCommand() const { return last_; }
     // The CHS translation in use: the default, or set by INITIALIZE DEVICE PARAMETERS.
@@ -360,7 +382,7 @@ private:
     uint8_t unit_ = 0;  // the selected unit (the one running a command, while one runs)
     bool has_device1_ = false;
     // Device 1 selected with no device 1: device 0 answers for it (Status 00h).
-    bool absent_selected_ = false;
+    bool absent_selected_ = false;  // the selected device isn't ours: absent, or a real drive (external_)
     // Task file
     uint8_t features_ = 0;
     uint8_t sector_count_ = 0;
@@ -390,6 +412,11 @@ private:
 
     // Multi-sector read in progress
     bool reading_ = false;
+    // Sharing the cable (setExternal), in the padding before read_lba_, so
+    // the sector buffers stay where they were: moved 8 bytes on, DMA reads
+    // ran 3.5% slower (0.37.0-dev.5, 13 Dec 2026).
+    uint8_t self_ = 0;       // without a device 1 of our own: the device we answer as
+    bool external_ = false;  // the other device is a real drive on the cable
     uint32_t read_lba_ = 0;       // next sector to fetch
     uint32_t read_left_ = 0;      // sectors not yet fetched
     // Multi-sector write in progress
@@ -434,6 +461,9 @@ private:
     // member stays within a load's 4 KB reach of `this` (8 KB of buffers
     // before them cost core 1 an address calculation per call).
     uint16_t sectors_[2][BLOCK_WORDS];  // two blocks: one with the host, one with core 0
+    // After the buffers, for the same reason: rare (resets), so the address
+    // calculation past them doesn't matter.
+    std::atomic<uint32_t> soft_resets_{0};  // softResets()
 };
 
 // Inline: on core 1 it sits between a read arriving and its answer.

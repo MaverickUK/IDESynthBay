@@ -34,6 +34,8 @@ ONE_OFFS = (
     "ata::Device::offerDma(",     # dma = auto: once, when the host is learned
     "stayAbsent(",                # console `V`: the drive goes silent, once per absence
     "void stayAbsent<",           # likewise, one per device type
+    "attachAudio(",               # the CD-ROM's audio, once, before the loop
+    "shareCable(",                # sharing the cable: the device set up once, before the loop
     "__cxa_guard_acquire",        # guards for function-local statics
     "__cxa_guard_release",
 )
@@ -85,6 +87,10 @@ def main() -> int:
     problems = []
     seen = set()
     stack = [("loop1", ["loop1"])]
+    # Core 1's interrupt handlers, which loop1 doesn't call
+    stack += [(n, [n]) for n in names if "ide_table::" in demangled[n] and "writeArrived()" in demangled[n]]
+    if len(stack) != 2:
+        sys.exit("check_core1_ram: the register table's write interrupt (writeArrived) not found")
     while stack:
         name, path = stack.pop()
         if name in seen or name not in funcs:

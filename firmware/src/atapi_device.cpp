@@ -33,6 +33,7 @@ CORE1_RAM_CD void Device::resetToSignature(uint8_t device) {
     command_queued_ = false;
     receiving_packet_ = false;
     packet_queued_ = false;
+    dropDataOut();
     packet_command_ = false;
     dma_ = dma_burst_running_ = false;
     reading_ = false;
@@ -57,6 +58,33 @@ CORE1_RAM_CD void Device::consumeDataWords(uint16_t n) {
     if (data_index_ >= data_count_) finishDataIn();
 }
 
+CORE1_RAM_CD void Device::packetWordsIn(uint8_t words) {
+    packet_words_ = uint8_t(packet_words_ + words);
+    if (packet_words_ < mmc::PACKET_BYTES / 2) return;
+    receiving_packet_ = false;
+    packet_queued_ = true;
+    status_ = ST_BSY | (status_ & ST_DRDY);
+}
+
+CORE1_RAM_CD void Device::consumeDataOut(uint16_t n) {
+    uint16_t* dest;
+    uint16_t left;
+    if (n == 0 || !dataOutRemaining(dest, left)) return;
+    if (n > left) n = left;
+    if (receiving_data_)
+        dataWordsIn(n);
+    else
+        packetWordsIn(uint8_t(n));
+}
+
+CORE1_RAM_CD void Device::dataWordsIn(uint16_t words) {
+    take_at_ = uint16_t(take_at_ + words);
+    if (take_at_ < take_block_) return;
+    receiving_data_ = false;
+    data_queued_ = true;
+    status_ = ST_BSY | ST_DRDY;
+}
+
 CORE1_RAM_CD void Device::write(Reg reg, uint16_t value) {
     uint8_t v = uint8_t(value);
     if (reg == Reg::AltStatusDevCtrl) {
@@ -68,6 +96,7 @@ CORE1_RAM_CD void Device::write(Reg reg, uint16_t value) {
             status_ = ST_BSY;
             irq_pending_ = false;
             command_queued_ = packet_queued_ = false;
+            dropDataOut();
             dma_ = dma_burst_running_ = false;  // core 1 then ends any burst
         } else if (was_srst) {
             in_reset_ = false;
@@ -80,18 +109,25 @@ CORE1_RAM_CD void Device::write(Reg reg, uint16_t value) {
         runQueuedCommand();
         return;
     }
-    if (status_ & ST_BSY) return;
+    if (status_ & ST_BSY) {
+        // Sharing: a host may select the real drive while ours is busy; keep
+        // the selection, so nothing is driven for it (ata::Device does the same).
+        if (external_ && reg == Reg::Device) device_ = uint8_t((device_ & ~DEV_DEV) | (v & DEV_DEV));
+        return;
+    }
 
     switch (reg) {
         case Reg::Data:
-            if (!receiving_packet_ || notSelected()) break;
+            if (notSelected()) break;
+            if (receiving_data_ && !dma_out_) {
+                reply_[take_at_] = value;
+                dataWordsIn(1);
+                break;
+            }
+            if (!receiving_packet_) break;
             packet_[2 * packet_words_] = uint8_t(value);  // low byte first
             packet_[2 * packet_words_ + 1] = uint8_t(value >> 8);
-            if (++packet_words_ == mmc::PACKET_BYTES / 2) {
-                receiving_packet_ = false;
-                packet_queued_ = true;
-                status_ = ST_BSY | (status_ & ST_DRDY);
-            }
+            packetWordsIn(1);
             break;
         case Reg::ErrorFeatures: features_ = v; break;
         case Reg::SectorCount: sector_count_ = v; break;
@@ -125,6 +161,12 @@ CORE1_RAM_CD void Device::runQueuedCommand() {
     } else if (packet_queued_) {
         packet_queued_ = false;
         runPacket();
+    } else if (data_queued_) {
+        data_queued_ = false;
+        if (take_at_ * 2u < take_bytes_)
+            takeBlock();  // the host's byte count was smaller than the data
+        else
+            finishPacket(mmc::parameters(packet_, reinterpret_cast<const uint8_t*>(reply_), take_bytes_, mmc_));
     }
 }
 
@@ -135,6 +177,7 @@ CORE1_RAM_CD void Device::hardReset(bool asserted) {
         status_ = ST_BSY;
         irq_pending_ = false;
         command_queued_ = packet_queued_ = false;
+        dropDataOut();
         device_control_ = 0;
         receiving_packet_ = false;
         dma_ = dma_burst_running_ = false;
@@ -167,6 +210,7 @@ CORE1_RAM_CD void Device::startCommand(uint8_t command) {
     data_ = nullptr;
     data_count_ = data_index_ = 0;
     receiving_packet_ = false;
+    dropDataOut();
     packet_command_ = false;
     dma_ = dma_burst_running_ = false;
     reading_ = false;
@@ -301,10 +345,19 @@ CORE1_RAM_CD void Device::runPacket() {
     last_ = CommandInfo{CMD_PACKET, 0, 0, packet_[0]};
     ++commands_started_;
     packet_command_ = true;
+    take_bytes_ = 0;
     mmc::Reply r = mmc::execute(packet_, disc_, mmc_, reinterpret_cast<uint8_t*>(reply_), sizeof reply_);
     switch (r.kind) {
         case mmc::Reply::Kind::Good:
-            packetDone();
+        case mmc::Reply::Kind::Error:
+        case mmc::Reply::Kind::Ask:
+            finishPacket(r);
+            break;
+        case mmc::Reply::Kind::Take:
+            take_bytes_ = r.bytes;
+            take_at_ = 0;
+            dma_out_ = dma_;
+            takeBlock();
             break;
         case mmc::Reply::Kind::Data:
             if (r.bytes == 0) {
@@ -327,14 +380,48 @@ CORE1_RAM_CD void Device::runPacket() {
             command_sectors_ = uint16_t(read_left_ > 0xFFFF ? 0xFFFF : read_left_);
             requestFetch();
             break;
-        case mmc::Reply::Kind::Error:
-            packetFail();
-            break;
     }
+}
+
+CORE1_RAM_CD void Device::finishPacket(const mmc::Reply& r) {
+    if (r.kind == mmc::Reply::Kind::Good)
+        packetDone();
+    else if (r.kind == mmc::Reply::Kind::Ask)
+        ask(r.bytes, reinterpret_cast<const uint8_t*>(reply_), take_bytes_);
+    else
+        packetFail();
+}
+
+CORE1_RAM_CD void Device::ask(uint16_t bytes, const uint8_t* data, uint16_t data_bytes) {
+    // In a sector buffer, not reply_, for the reason those are apart: core 0
+    // may still be writing it after a reset.
+    uint8_t* b = reinterpret_cast<uint8_t*>(sectors_[0]);
+    for (unsigned i = 0; i < 16; ++i) b[i] = i < mmc::PACKET_BYTES ? packet_[i] : 0;
+    for (unsigned i = 0; i < data_bytes; ++i) b[16 + i] = data[i];
+    ask_bytes_ = bytes;
+    asking_ = true;
+    fetch_buf_ = 0;
+    fetch_lba_ = 0;
+    fetch_pending_ = true;
+    if (++fetch_id_ == 0) ++fetch_id_;
+    status_ = ST_BSY | ST_DRDY;
+}
+
+CORE1_RAM_CD void Device::takeBlock() {
+    uint16_t block = uint16_t(take_bytes_ - take_at_ * 2);
+    if (block > limit_ && !dma_out_) block = uint16_t(limit_ & ~1u);
+    take_block_ = uint16_t(take_at_ + (block + 1) / 2);
+    lba_mid_ = uint8_t(block);
+    lba_high_ = uint8_t(block >> 8);
+    sector_count_ = 0;  // data, to the device
+    receiving_data_ = true;
+    status_ = ST_DRDY | ST_DRQ;
+    irq_pending_ = !dma_out_;
 }
 
 CORE1_RAM_CD void Device::packetDone() {
     packet_command_ = false;
+    dma_out_ = false;
     dma_ = dma_burst_running_ = false;  // the status phase: core 1 ends the DMA command
     sector_count_ = IR_COD | IR_IO;  // status
     status_ = ST_DRDY;
@@ -345,6 +432,7 @@ CORE1_RAM_CD void Device::packetDone() {
 CORE1_RAM_CD void Device::packetFail() {
     // CHECK CONDITION: the sense key in the Error register's top four bits;
     // ABRT too for a packet the drive refused.
+    dma_out_ = false;
     packet_command_ = false;
     dma_ = dma_burst_running_ = false;
     reading_ = false;
@@ -413,6 +501,10 @@ CORE1_RAM_CD void Device::requestFetch(bool busy) {
 
 CORE1_RAM_CD bool Device::pendingFetch(Fetch& fetch) {
     if (!fetch_pending_) return false;
+    if (asking_) {
+        fetch = Fetch{fetch_id_ | id_tag_, 0, sectors_[0], false, false, 0, 0, CONTROL_UNIT};
+        return true;
+    }
     fetch = Fetch{fetch_id_ | id_tag_, fetch_lba_, sectors_[fetch_buf_], false, false, command_sectors_, command_lba_,
                   position_};
     return true;
@@ -421,6 +513,21 @@ CORE1_RAM_CD bool Device::pendingFetch(Fetch& fetch) {
 CORE1_RAM_CD void Device::fetchDone(uint32_t id, bool ok) {
     if (!fetch_pending_ || id != (fetch_id_ | id_tag_)) return;  // stale: a reset or a newer command
     fetch_pending_ = false;
+    if (asking_) {
+        asking_ = false;
+        if (!ok) {
+            mmc_.sense = mmc::SENSE_BAD_PARAMETER;
+            packetFail();
+        } else if (ask_bytes_) {
+            buf_ = sectors_[0];
+            buf_bytes_ = ask_bytes_;
+            buf_pos_ = 0;
+            sendBlock();
+        } else {
+            packetDone();
+        }
+        return;
+    }
     if (data_) {  // a read-ahead, done while the host takes the sector before
         ahead_ok_ = ok;
         ahead_failed_ = !ok;
@@ -444,16 +551,23 @@ CORE1_RAM_CD void Device::deliverSector(bool ok) {
 
 // ---- Changing the disc ------------------------------------------------------------
 
-CORE1_RAM_CD void Device::changeDisc(uint32_t total_sectors) {
+CORE1_RAM_CD void Device::changeDisc(uint32_t total_sectors, const CdTracks* tracks) {
     info_.total_sectors = total_sectors;
     disc_.frames = total_sectors / SECTORS_PER_FRAME;
+    disc_.tracks = tracks;
     mmc::discChanged(mmc_, disc_);
 }
 
 // ---- DMA -----------------------------------------------------------------------
 
 CORE1_RAM_CD bool Device::dmaBurstReady(DmaBurst& burst) {
-    if (!dma_ || dma_burst_running_ || !data_ || !(status_ & ST_DRQ) || notSelected()) return false;
+    if (!dma_ || dma_burst_running_ || !(status_ & ST_DRQ) || notSelected()) return false;
+    if (receiving_data_) {
+        burst = DmaBurst{nullptr, reply_ + take_at_, uint16_t(take_block_ - take_at_)};
+        dma_burst_running_ = true;
+        return true;
+    }
+    if (!data_) return false;
     burst = DmaBurst{data_ + data_index_, nullptr, uint16_t(data_count_ - data_index_)};
     dma_burst_running_ = true;
     return true;
@@ -462,7 +576,9 @@ CORE1_RAM_CD bool Device::dmaBurstReady(DmaBurst& burst) {
 CORE1_RAM_CD void Device::dmaBurstDone() {
     if (!dma_burst_running_) return;
     dma_burst_running_ = false;
-    if (data_) {
+    if (receiving_data_) {
+        dataWordsIn(uint16_t(take_block_ - take_at_));  // then runQueuedCommand()
+    } else if (data_) {
         data_index_ = data_count_;
         finishDataIn();  // the next block, a fetch under BSY, or the status phase
     }

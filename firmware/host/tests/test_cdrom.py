@@ -8,7 +8,7 @@ Through the Windows rig's adapter it passes in DMA (`mode = mdma2`; 0.30.0-dev.3
 
 The disc: $HDDPRO_CDROM_DEV if set (e.g. /dev/rdisk5, or \\\\.\\CdRom0 on
 Windows, which lists CD-ROM drives apart from disks), else, on macOS, the
-external disk whose name says HDDSYNTH or whose size is the test disc's.
+external disk whose name says IDE Synth Bay or whose size is the test disc's.
 """
 from __future__ import annotations
 

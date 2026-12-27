@@ -6,7 +6,9 @@
 #include <hardware/clocks.h>
 #include <hardware/dma.h>
 #include <hardware/gpio.h>
+#include <hardware/irq.h>
 #include <hardware/pio.h>
+#include <hardware/sync.h>
 
 #include "bus_observer.h"
 #include "bus_sample.h"
@@ -14,6 +16,7 @@
 #include "core1_ram.h"
 #include "ide_table.pio.h"
 #include "ide_table_write.pio.h"
+#include "table_rules.h"
 
 namespace ide_table {
 namespace {
@@ -77,7 +80,19 @@ uint32_t s_obs_read = 0;
 // What core 1 has armed, and whether the busy write it makes is accounted for.
 bool s_c1_armed = false;
 bool s_in_active = false, s_out_active = false;
+uint32_t s_in_spare = 1;  // the spare words after the block under way (table_rules::spareWords)
+volatile bool s_shown_busy = true;  // Status as last published, or a command just taken: writes are ignored
 volatile uint32_t s_blocks_in = 0, s_blocks_out = 0;
+
+// Core 1's interrupt at each write, off while a data-out block comes in: 256 of
+// them, as little as 120 ns apart, and none is a register's.
+__attribute__((always_inline)) inline void writeInterrupt(bool on) {
+    const uint32_t source = 1u << (PIO_IRQ0_INTE_SM0_RXNEMPTY_LSB + s_w);
+    if (on)
+        hw_set_bits(&s_wpio->irq_ctrl[0].inte, source);
+    else
+        hw_clear_bits(&s_wpio->irq_ctrl[0].inte, source);
+}
 
 uint claimDma() { return uint(dma_claim_unused_channel(true)); }
 
@@ -93,6 +108,8 @@ void oneShot(uint ch, enum dma_channel_transfer_size size, bool read_inc, uint d
     dma_channel_configure(ch, &c, write, read, 1, false);
 }
 
+
+void writeArrived();  // core 1's interrupt, below
 
 }  // namespace
 
@@ -251,6 +268,13 @@ void begin() {
     }
     s_wring_read = 0;
 
+    // Core 1's interrupt at each write (this runs on core 1), for the registers
+    // that read back as written. W's FIFO is non-empty only until its channel
+    // has taken the word, but the pending interrupt stays.
+    irq_set_exclusive_handler(uint(PIO_IRQ_NUM(s_wpio, 0)), writeArrived);
+    writeInterrupt(true);
+    irq_set_enabled(uint(PIO_IRQ_NUM(s_wpio, 0)), true);
+
     // Go: the write side first, so no write is missed once reads are answered.
     pio_sm_set_enabled(s_wpio, s_w, true);
     pio_sm_set_enabled(s_wpio, s_wd, true);
@@ -315,10 +339,43 @@ __attribute__((always_inline)) inline bool busyOwed() {
     return (s_c1_armed && !dmaBusy(s_c1)) || (s_in_active && !dmaBusy(s_stream)) || (s_out_active && !dmaBusy(s_wdma));
 }
 
+// The writes in W's ring that core 1 hasn't taken yet and that read back as
+// written (table_rules::readsBack): `put(register, value)` for each, in order.
+template <class Put>
+__attribute__((always_inline)) inline void pendingWrites(Put put) {
+    const uint32_t written = (dma_hw->ch[s_wring].write_addr - uint32_t(uintptr_t(s_wring_buf))) / 4;
+    for (uint32_t i = s_wring_read; i != written; i = (i + 1) % WRING_WORDS) {
+        const uint32_t sample = s_wring_buf[i];
+        if (const unsigned reg = table_rules::readsBack(sample)) put(reg, sample & 0xFF);
+    }
+}
+
+// A write has arrived: into the table at once, for a host that reads it straight
+// back; the device gets it from the ring as before. Not while busy, when a drive
+// ignores register writes. Core 1's only interrupt that touches the table.
+CORE1_RAM_TABLE void writeArrived() {
+    if (s_shown_busy || busyOwed()) return;
+    PIO pio = s_pio;
+    pendingWrites([pio](unsigned reg, uint32_t value) {
+        const uint32_t entry = DRIVE | value | at(DATA_ADDRESS + reg);
+        pio->rxf_putget[reg < 4 ? s_r0 : s_r1][reg & 3] = entry;
+    });
+}
+
 }  // namespace
 
-CORE1_RAM_TABLE void publish(const Image& image) {
+CORE1_RAM_TABLE void publish(const Image& device) {
     PIO pio = s_pio;
+    // The device doesn't have the writes still in the ring: they go over its
+    // registers here, or this would undo writeArrived's work until the next
+    // publish. One that arrives from here on interrupts once we're done.
+    const uint32_t irq = save_and_disable_interrupts();
+    Image image = device;
+    if (!(device.status & 0x80) && !busyOwed()) {
+        uint32_t* const regs[7] = {nullptr, nullptr, &image.sector_count, &image.lba_low, &image.lba_mid, &image.lba_high,
+                                   &image.device};
+        pendingWrites([&regs](unsigned reg, uint32_t value) { *regs[reg] = DRIVE | value; });
+    }
     pio->rxf_putget[s_r0][1] = image.error | at(ERROR_ADDRESS);
     pio->rxf_putget[s_r0][2] = image.sector_count | at(SECTOR_COUNT_ADDRESS);
     pio->rxf_putget[s_r0][3] = image.lba_low | at(LBA_LOW_ADDRESS);
@@ -333,7 +390,10 @@ CORE1_RAM_TABLE void publish(const Image& image) {
     if (status != BUSY && busyOwed()) {
         pio->rxf_putget[s_r1][3] = s_busy_status;
         pio->rxf_putget[s_r2][2] = s_busy_alt;
+        status = BUSY;
     }
+    s_shown_busy = status & 0x80;
+    restore_interrupts(irq);
 }
 
 CORE1_RAM_TABLE bool popWrite(uint32_t& sample) {
@@ -347,6 +407,8 @@ CORE1_RAM_TABLE bool popWrite(uint32_t& sample) {
 // The observer's ring, read in order: s_obs_count counts every entry taken, so
 // a position is absolute (it doesn't wrap as the ring's index does).
 uint32_t s_obs_count = 0;
+volatile uint32_t s_busy_reads = 0;
+CORE1_RAM_TABLE uint32_t busyStatusReads() { return s_busy_reads; }
 
 CORE1_RAM_TABLE uint32_t observerPosition() {
     if (!s_obs_ring) return 0;
@@ -367,8 +429,12 @@ CORE1_RAM_TABLE bool statusReadSince(uint32_t since) {
         // A Status read the host saw BSY in came before the interrupt (the device
         // raises it only once it isn't busy), even if its strobe ended after the
         // raise: the slice 4 writes lost their interrupt to one (12 Nov 2026).
-        if (((word >> 16) & 0x1F) == COMMAND_ADDRESS && !(word & 0x80) && int32_t(s_obs_count - since) >= 0)
-            seen = true;
+        if (((word >> 16) & 0x1F) == COMMAND_ADDRESS) {
+            if (word & 0x80)
+                s_busy_reads = s_busy_reads + 1;
+            else if (int32_t(s_obs_count - since) >= 0)
+                seen = true;
+        }
         s_obs_count = s_obs_count + 1;
     }
     return seen;
@@ -402,6 +468,7 @@ CORE1_RAM_TABLE void restart() {
 }
 
 CORE1_RAM_TABLE void armCommandBusy() {
+    s_shown_busy = true;  // the command just taken: busy until the next publish
     dmaRetrigger(s_c1);  // waits for C's next word
     s_c1_armed = true;
 }
@@ -420,11 +487,12 @@ CORE1_RAM_TABLE void setIntrq(bool asserted, bool driven) {
 CORE1_RAM_TABLE void startDataIn(const uint16_t* words, uint16_t count) {
     if (dmaBusy(s_stream)) dmaAbort(s_stream);  // only if running: an idle channel aborted lost its pacing
     dReset();
+    s_in_spare = table_rules::spareWords(count);
     dma_hw->ch[s_stream].read_addr = uint32_t(uintptr_t(words));
-    dma_hw->ch[s_stream].al1_transfer_count_trig = uint32_t(count) + 1;  // and the spare word; go
+    dma_hw->ch[s_stream].al1_transfer_count_trig = uint32_t(count) + s_in_spare;  // and the spare words; go
     // The first words in D's FIFO before the caller publishes DRQ, so the host
     // can't read word 0 before it's there (D's pull doesn't wait).
-    const uint32_t want = count + 1 < 8 ? count + 1 : 8;
+    const uint32_t want = table_rules::FIFO_WORDS;  // a block and its spares are always more
     for (uint32_t spins = 0; ((s_pio->flevel >> (s_d * 8)) & 0xF) < want && spins < 2000; ++spins) {
     }
     s_in_active = true;
@@ -433,9 +501,9 @@ CORE1_RAM_TABLE void startDataIn(const uint16_t* words, uint16_t count) {
 CORE1_RAM_TABLE bool dataInActive() { return s_in_active; }
 
 // The host has read the whole block: every word in the FIFO, and only the
-// spare word left in it (D never pulls that one).
+// spares left in it (D never pulls those).
 CORE1_RAM_TABLE bool dataInDone() {
-    return s_in_active && !dmaBusy(s_stream) && ((s_pio->flevel >> (s_d * 8)) & 0xF) <= 1;
+    return s_in_active && !dmaBusy(s_stream) && ((s_pio->flevel >> (s_d * 8)) & 0xF) <= s_in_spare;
 }
 
 CORE1_RAM_TABLE void stopDataIn() {
@@ -444,14 +512,16 @@ CORE1_RAM_TABLE void stopDataIn() {
     // stream's, and up to 8 in D's FIFO, which a host reading data before the
     // next block's DRQ would get as if they were its answer. Empty it, so such a
     // read gets junk, as outside any block. A block read to its end leaves only
-    // the spare word, which startDataIn's reset takes.
+    // the spares, which startDataIn's reset takes: not here, where the host may
+    // still be in the last word's strobe.
     const bool running = dmaBusy(s_stream);
     if (running) dmaAbort(s_stream);  // never an idle channel (see startDataIn)
-    if (running || ((s_pio->flevel >> (s_d * 8)) & 0xF) > 1) dReset();
+    if (running || ((s_pio->flevel >> (s_d * 8)) & 0xF) > s_in_spare) dReset();
     s_in_active = false;
 }
 
 CORE1_RAM_TABLE void startDataOut(uint16_t* dest, uint16_t count) {
+    writeInterrupt(false);
     if (dmaBusy(s_wdma)) dmaAbort(s_wdma);
     // Words WD took outside a block (a block cut short by a reset, with the host
     // still writing) would come first in this one: empty its FIFO. The host
@@ -469,6 +539,7 @@ CORE1_RAM_TABLE void stopDataOut() {
     if (s_out_active && !dmaBusy(s_wdma)) s_blocks_out = s_blocks_out + 1;
     if (dmaBusy(s_wdma)) dmaAbort(s_wdma);
     s_out_active = false;
+    writeInterrupt(true);
 }
 
 CORE1_RAM_TABLE uint32_t blocksIn() { return s_blocks_in; }

@@ -26,6 +26,7 @@
 //   geometry = auto        # from the image's partition table, else 16 x 63; or C/H/S, e.g. 756/13/51
 //   cdrom = HDDSYNTH.ISO   # the CD-ROM drive's disc (device0 or device1 = cdrom): an ISO or a CUE
 //                          # sheet; none: the test disc
+//   cd_volume = 100        # how loud that disc's music plays, 0 to 100
 //
 // A missing file, or a missing key, means the default. A mistake (an unknown
 // key, a bad value, a key given twice) is reported and skipped: the drive
@@ -169,6 +170,7 @@ struct Config {
     // BIOS's auto-detect then picks it up); 0 cylinders: auto (16 x 63).
     Geometry geometry{};
     ::seek_timing::Setting seek_timing;  // off by default
+    uint8_t cd_volume = 100;             // 0-100, volumeLevel()
     char warnings[MAX_WARNINGS][MAX_WARNING];
     size_t warning_count = 0;  // may exceed MAX_WARNINGS: only the first ones are kept
 };
@@ -198,6 +200,28 @@ bool device1IsCdrom(const Config& c);
 // That drive's disc: the ISO device1 names, or `cdrom`'s (which may be `none`).
 const char* device1Disc(const Config& c);
 
+// Sharing the cable with a real drive (docs/cable-sharing.md): `device0 =
+// external` or `device1 = external` says a real drive is that device, so
+// ours never answers for it.
+constexpr const char* EXTERNAL = "external";
+bool isExternal(const char* name);  // `external`, in any case
+// What sharing leaves us to be, from share().
+struct Sharing {
+    static constexpr uint8_t OFF = 0xFF;   // no real drive: everything as before
+    static constexpr uint8_t SILENT = 2;   // a real drive and nothing of ours
+    uint8_t external = OFF;  // the real drive's unit: 0, 1, or OFF
+    uint8_t self = OFF;      // the unit our hard disk answers as: 0, 1, SILENT, or OFF
+    const char* note = "";   // why a setting was dropped, or ""
+};
+// Rewrites `c` so the rest of the drive reads it as before: our disk (if
+// any) as device0, a CD-ROM as device 0 or device1, and device1 cleared when
+// the real drive is device 1. With `device0 = external`: an image named by
+// device1 moves to device0 (served as device 1: a folder there is the
+// caller's to refuse); a CD-ROM stays device 1 (and device0 stays
+// `external`: no disk); nothing leaves device0 `external` and our disk SILENT. Both
+// external: sharing off, device0 the default image, device1 none.
+Sharing share(Config& c);
+
 // `text` with `key` set to `value`, into `out` (NUL-terminated): the line
 // setting it is replaced in place, keeping its comment, or a new line is
 // added at the end. Comments, other lines and the line endings in use are
@@ -205,6 +229,17 @@ const char* device1Disc(const Config& c);
 // round, and a line using it is rewritten with the new name. Returns the
 // new length, or 0 if `out` is too small or `key` is not a known key (isKey).
 size_t setKey(const char* text, size_t len, const char* key, const char* value, char* out, size_t size);
+
+// setKey() for the control program in Windows (docs/windows-control.md). The
+// drive may be the PC's only disk, so a wrong setting could stop it starting:
+// only `cdrom` (not `none`), `seek_timing` and `cd_volume` are taken, only a
+// value the drive will read back as given, and only if every other setting
+// comes out of the new text as it did of the old. 0: refused.
+size_t setFromHost(const char* text, size_t len, const char* key, const char* value, char* out, size_t size);
+
+// `cd_volume` as cd_audio::Link's master volume, 0-255: squared, which is
+// nearer to how loud it sounds. windows/synthbay.c has the same.
+inline uint8_t volumeLevel(unsigned percent) { return uint8_t((percent * percent * 255 + 5000) / 10000); }
 
 // The file a `C` console command creates: the defaults, commented.
 const char* defaultFile();

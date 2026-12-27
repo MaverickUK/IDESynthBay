@@ -171,6 +171,10 @@ static bool startCard() {
 // Device 1's open image (openDevice1Image), declared here because restarting
 // the card closes it too; it's reopened by name at its next read or write.
 static FsFile s_device1_image;
+// A CD's BIN opened a second time, for its audio (openAudio): the music's
+// place in it is kept apart from the data reads'.
+static FsFile s_audio;
+static FsFile s_list;  // the root folder, while it's being listed (listNext)
 // Times the card was started again after it stopped answering, from any
 // path: device 0's reads (reattach), device 1's, or `S` and `M` finding it
 // silent. printCardChanges() prints a CARD line for each.
@@ -394,6 +398,8 @@ static bool reattach(uint32_t now) {
     // cached from before can reach it as the file is closed.
     s_image.close();
     s_device1_image.close();  // reopened by name at its next read (device1Attempt)
+    s_audio.close();          // likewise
+    s_list.close();
     if (!startCard()) {
         s_watch.cameBackWithout("can't mount", now);
         return false;
@@ -437,7 +443,11 @@ struct SdCardOps {
     bool answers() { return cardAnswers(); }
     bool start() { return startCard(); }
     bool reattach(uint32_t now) { return ::sd_card::reattach(now); }
-    void closeDevice1() { s_device1_image.close(); }
+    void closeDevice1() {
+        s_device1_image.close();
+        s_audio.close();
+        s_list.close();
+    }
     bool reopenDevice1();  // below, with device 1's image
     void countRestart() { ++s_restarts; }
 };
@@ -864,11 +874,19 @@ bool mounted() {
     return s_sd.fatType() != 0;
 }
 
+// The new file writeConfigOnce() makes before the old one goes.
+constexpr const char* NEW_CONFIG = "HDDSYNTH.NEW";
+
 static bool readConfigOnce(char* buf, size_t size, size_t& len, bool& truncated) {
     len = 0;
     truncated = false;
     FsFile f;
-    if (!f.open(drive_config::FILE_NAME, O_RDONLY)) return false;
+    if (!f.open(drive_config::FILE_NAME, O_RDONLY)) {
+        // The power went between writeConfigOnce()'s last two steps
+        if (!s_sd.exists(NEW_CONFIG) || !s_sd.rename(NEW_CONFIG, drive_config::FILE_NAME) ||
+            !f.open(drive_config::FILE_NAME, O_RDONLY))
+            return false;
+    }
     int n = f.read(buf, size);
     truncated = n >= 0 && uint64_t(n) < f.fileSize();
     f.close();
@@ -890,11 +908,25 @@ bool readConfig(char* buf, size_t size, size_t& len, bool& truncated, Print& log
 }
 
 static bool writeConfigOnce(const char* text, size_t len) {
+    // Beside the old file, read back, and only then in its place: a power cut
+    // at any moment leaves one whole file (readConfigOnce finds either). The
+    // drive may be the PC's only disk, and this file names its image.
     FsFile f;
-    if (!f.open(drive_config::FILE_NAME, O_RDWR | O_CREAT | O_TRUNC)) return false;
+    if (!f.open(NEW_CONFIG, O_RDWR | O_CREAT | O_TRUNC)) return false;
     bool ok = f.write(text, len) == len && f.sync();
     f.close();
-    return ok;
+    ok = ok && f.open(NEW_CONFIG, O_RDONLY) && f.fileSize() == len;
+    for (size_t at = 0; ok && at < len;) {
+        char part[64];
+        const size_t n = len - at < sizeof part ? len - at : sizeof part;
+        ok = f.read(part, n) == int(n) && memcmp(part, text + at, n) == 0;
+        at += n;
+    }
+    f.close();
+    if (ok && s_sd.exists(drive_config::FILE_NAME)) ok = s_sd.remove(drive_config::FILE_NAME);
+    if (ok) return s_sd.rename(NEW_CONFIG, drive_config::FILE_NAME);
+    if (s_sd.exists(drive_config::FILE_NAME)) s_sd.remove(NEW_CONFIG);  // the old one stays
+    return false;
 }
 
 // Console E's write. One that fails is retried once after restarting the
@@ -1053,6 +1085,54 @@ ImageFile* openDevice1Image(const char* name, Print& log, bool read_only) {
     s_device1_image_file.size_ = s_device1_image.fileSize();
     keepBorrowed(log);
     return &s_device1_image_file;
+}
+
+// The audio's card operations: device 1's, on its own file.
+static const char* s_audio_name = "";
+static uint64_t s_audio_size = 0;
+struct AudioCardOps : SdCardOps {
+    bool reopenDevice1() { return card_retry::reopen(s_audio, s_audio_name, O_RDONLY, s_audio_size); }
+};
+static AudioCardOps s_audio_ops;
+
+bool openAudio(const char* name) {
+    closeAudio();
+    if (!s_audio.open(name, O_RDONLY)) return false;
+    s_audio_name = name;
+    s_audio_size = s_audio.fileSize();
+    return true;
+}
+
+void closeAudio() {
+    s_audio.close();
+    s_audio_name = "";
+}
+
+bool readAudio(uint64_t offset, void* data, size_t bytes) {
+    return card_retry::device1Attempt(s_watch, s_audio_ops,
+                                      [&] { return s_audio.seekSet(offset) && s_audio.read(data, bytes) == int(bytes); });
+}
+
+bool listStart() {
+    s_list.close();
+    return s_sd.fatType() != 0 && s_watch.usable() && s_list.open("/", O_RDONLY);
+}
+
+int listNext(char* name, size_t size) {
+    if (!s_list.isOpen() || !s_watch.usable()) {
+        s_list.close();
+        return -1;
+    }
+    FsFile f;
+    while (f.openNext(&s_list, O_RDONLY)) {
+        const bool file = !f.isDir() && !f.isHidden() && !f.isSystem();
+        const size_t n = file ? f.getName(name, size) : 0;
+        f.close();
+        if (n) return 1;
+    }
+    const bool failed = s_list.getError() != 0;
+    s_list.close();
+    return failed ? -1 : 0;
 }
 
 // The folder served for device 1. Entries are found again by their index in

@@ -93,8 +93,8 @@ TEST(mmc_inquiry) {
     CHECK_EQ(r.data[0], 0x05);  // CD-ROM
     CHECK_EQ(r.data[1], 0x80);  // removable
     CHECK_EQ(r.data[4], 31);
-    CHECK_STR(std::string(r.data.begin() + 8, r.data.begin() + 16), "HDDSYNTH");
-    CHECK_STR(std::string(r.data.begin() + 16, r.data.begin() + 32), "PRO CD-ROM      ");
+    CHECK_STR(std::string(r.data.begin() + 8, r.data.begin() + 16), "IDESynth");
+    CHECK_STR(std::string(r.data.begin() + 16, r.data.begin() + 32), "Bay CD-ROM      ");
     CHECK_EQ(run({OP_INQUIRY, 0, 0, 0, 5}, DISC, st).data.size(), size_t(5));
     // No vital product data
     CHECK(run({OP_INQUIRY, 1, 0x80, 0, 96}, DISC, st).reply.kind == Reply::Kind::Error);

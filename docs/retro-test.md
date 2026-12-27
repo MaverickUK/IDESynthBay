@@ -42,7 +42,7 @@ To change a setting: console `E`, then `key = value` and Enter, then `!` (the dr
 
 ### What to note at each step
 
-- **The BIOS:** does it detect `HDDSYNTH PROTO` (and in step 3 `HDDSYNTH PRO D1`, its slave or device 1)? Photos.
+- **The BIOS:** does it detect `IDE Synth Bay` (and in step 3 `IDE Synth Bay Secondary`, its slave or device 1)? Photos.
 - **It boots** MS-DOS 5 from C:.
 - **Console `s`:**
   - `bus=` (which program served the bus);
@@ -140,7 +140,7 @@ The BB48 has no buffers. Its pins are only 5 V tolerant while it's powered, and 
 
 Watch the console as the PC starts. The BIOS resets the bus (a `RESET` line), then sends `IDENTIFY`.
 
-- [ ] The BIOS detects **`HDDSYNTH PROTO`** (auto-detect, or the IDE setup utility). Photo of the screen.
+- [ ] The BIOS detects **`IDE Synth Bay`** (auto-detect, or the IDE setup utility). Photo of the screen.
 - [ ] Its geometry: **130 cylinders, 16 heads, 63 sectors** (64 MB). A BIOS without auto-detect: user type (47) with those numbers, landing zone 130, write precompensation none (or 65535).
 - [ ] Console `s`, and note:
   - **`iordy_ignored=0`**: the controller waits while the drive holds IORDY. **This is the result that matters most.** If it isn't 0 (with `NOIORDY` lines), the controller reads the registers without waiting, and gets values the drive hasn't put out yet. Many plain ISA IDE cards don't wire IORDY. Then detection may be flaky or garbled, and that's expected: such hosts need the register table designed in [no-iordy.md](no-iordy.md). Note the card's make and stop pass 1 here.

@@ -4,6 +4,8 @@
 // two only, after their other headers, which declare the types used here.
 #pragma once
 
+#include "cd_tracks.h"
+
 // ---- Every build ------------------------------------------------------------
 extern SpscRing<TraceEvent, cfg::TRACE_RING_EVENTS> g_trace;
 extern std::atomic<uint32_t> g_events;   // recorded by core 1
@@ -71,6 +73,11 @@ extern std::atomic<bool> g_pio_planned;  // start-up only
 // disks' sizes and geometries, the modes offered, the bus program's switches.
 extern std::atomic<uint32_t> g_disk_sectors;
 extern std::atomic<bool> g_disk_chosen;  // set after g_disk_sectors: a CD-ROM with no disc has 0
+// When the reset handshake (device 1 beside a real device 0) first asserted
+// DASP#, in ms from power-on: device 0 looks for it about 450 ms after RESET#
+// (docs/cable-sharing.md). HANDSHAKE_NOT_STARTED until then, or without it.
+constexpr uint32_t HANDSHAKE_NOT_STARTED = 0xFFFFFFFFu;
+extern uint32_t g_handshake_ms;
 extern std::atomic<uint32_t> g_geometry;          // cylinders << 16 | heads << 8 | sectors, or 0 for auto
 extern std::atomic<uint32_t> g_device1_sectors;   // 0: no device 1
 extern std::atomic<uint32_t> g_device1_geometry;
@@ -90,21 +97,33 @@ extern SharedFlag g_dma_added;         // multiword DMA added for a learned host
 bool offerDmaToLearnedHost();          // main.cpp (core 0): false if it can't, or already has
 extern SharedFlag g_bus_trace_switches;
 extern SharedFlag g_table;    // HDDSYNTH.INI register_table, or console `P t`
+extern volatile uint32_t g_table_unacked;  // the table's blocks whose interrupt no Status read acknowledged
 extern SharedFlag g_isa;      // HDDSYNTH.INI isa
 extern SharedFlag g_no_lane;  // a CD-ROM: ide_bus, never the data lane
 extern SharedFlag g_iordy;    // HDDSYNTH.INI iordy
 // A CD-ROM drive as device 0 or 1: plain bools, set before g_disk_chosen and read after it.
 extern bool g_device0_cdrom;
 extern bool g_device1_cdrom;
+// Sharing the cable with a real drive (`device0 = external` or `device1 =
+// external`, docs/cable-sharing.md): which unit the real drive is, or
+// EXTERNAL_NONE. Set like the two above.
+// g_share_self: the unit our hard disk answers as, 0, 1, or 2 for none
+// (drive_config::Sharing).
+constexpr uint8_t EXTERNAL_NONE = 0xFF;
+extern uint8_t g_external_unit;
+extern uint8_t g_share_self;
 // Console `M`'s handshake with core 1 (main.cpp)
 extern std::atomic<uint32_t> g_disc_seq;
 extern std::atomic<uint32_t> g_disc_sectors;
 extern std::atomic<uint32_t> g_disc_done;
+// Its tracks, if it has audio ones the board can play (nullptr: data alone);
+// set before g_disk_chosen at boot, and with g_disc_sectors afterwards.
+extern std::atomic<const CdTracks*> g_disc_tracks;
 
 // What IDENTIFY says: the device's, and the bus observer's to check it by.
 __attribute__((always_inline)) static inline IdentifyInfo driveIdentity() {
     uint32_t g = g_geometry.load(std::memory_order_relaxed);
-    return IdentifyInfo{g_device0_cdrom ? "HDDSYNTH PRO CD-ROM" : "HDDSYNTH PROTO", "HSP-000001", FIRMWARE_VERSION,
+    return IdentifyInfo{g_device0_cdrom ? "IDE Synth Bay CD-ROM" : "IDE Synth Bay", "HSP-000001", FIRMWARE_VERSION,
                         g_disk_sectors.load(std::memory_order_acquire),
                         g_pio_mode.load(std::memory_order_relaxed),
                         g_mdma_mode.load(std::memory_order_relaxed),
@@ -115,7 +134,7 @@ __attribute__((always_inline)) static inline IdentifyInfo driveIdentity() {
 __attribute__((always_inline)) static inline IdentifyInfo device1Identity() {
     uint32_t g = g_device1_geometry.load(std::memory_order_relaxed);
     const bool cdrom = g_device1_cdrom;
-    return IdentifyInfo{cdrom ? "HDDSYNTH PRO CD-ROM" : "HDDSYNTH PRO D1", cdrom ? "HSP-000001-CD" : "HSP-000001-D1",
+    return IdentifyInfo{cdrom ? "IDE Synth Bay CD-ROM" : "IDE Synth Bay Secondary", cdrom ? "HSP-000001-CD" : "HSP-000001-D1",
                         FIRMWARE_VERSION,
                         g_device1_sectors.load(std::memory_order_relaxed),
                         g_pio_mode.load(std::memory_order_relaxed),
@@ -142,6 +161,7 @@ void serviceLinkRx();
 void serviceLoopback();
 void printSeekConfig();  // console `S`'s seek timing lines
 const SeekModel* seekModel(uint32_t now_ms);
+void setSeekTiming(const seek_timing::Setting& setting);  // from now on
 void postHeadTarget(uint32_t lba, uint32_t sectors, activity_link::Op op, uint64_t at_us);
 
 // Console `J`, `T` and `P`: what to serve, and the bus program, after the
@@ -164,7 +184,6 @@ extern BlockSource* g_device1_disk;
 extern const char* g_device1_kind;  // "none", "image" or "folder"
 void editConfig(const char* line);       // console `E`
 void printConfig();                      // console `S`
-void startDiscChange(const char* name);  // console `M`
 
 // The activity classifier, the link and seek timing (core 0)
 extern activity::Classifier g_activity;

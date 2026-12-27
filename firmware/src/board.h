@@ -1,7 +1,7 @@
 // Which board the firmware runs on, and PCB rev 0.4's new lines
 // (docs/pcb-rev04.md): the microSD card's power switch (SD_PWR#), DASP# as
-// the PC case's disk light, and PDIAG# and CSEL, read only for now. All on
-// core 0; nothing here is in core 1's path.
+// the PC case's disk light, PDIAG# (driven only for the cable handshake) and
+// CSEL (read only). All on core 0; nothing here is in core 1's path.
 //
 // One build serves rev 0.3 and rev 0.4: begin() tells them apart by SD_PWR#
 // (GPIO 43), which rev 0.4 pulls down (4.7 kOhm) and rev 0.3 and the BB48
@@ -39,6 +39,11 @@ constexpr unsigned CARD_ON_MS = 20;    // the rail's ramp, then the card's own s
 // drain, never driven high: the host's LED resistor or the board's pull-up
 // holds it up. Nothing on other boards.
 void setActivity(bool on);
+
+// Rev 0.4: PDIAG# asserted (pulled low) or let go, for the reset handshake
+// as device 1 beside a real device 0 (cable_handshake.h). Open drain, as
+// DASP#. Nothing on other boards.
+void setPdiag(bool asserted);
 
 // Rev 0.4: the levels of DASP#, PDIAG# and CSEL as read (1 high, 0 low), for
 // console `p`. CSEL low means the cable says device 0. -1 on other boards.

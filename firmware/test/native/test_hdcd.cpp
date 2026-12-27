@@ -724,6 +724,163 @@ TEST(hdcd_quiet_writes_match_write) {
     }
 }
 
+// Sharing the cable (docs/cable-sharing.md): a real disk as device 0 and our
+// CD-ROM as device 1. Device 0's accesses get nothing of ours, and the
+// CD-ROM works as before.
+TEST(hdcd_sharing_cdrom_as_device_1_beside_a_real_disk) {
+    Device dev(DISK, nullptr, &DISC);
+    dev.setExternal();
+    GeneratedDisk disk(DISK.total_sectors);
+    DiscSource disc;
+    Host host{dev, {&disk, &disc}};
+    CHECK(dev.externalSelected());  // device 0, the real disk, after power-on
+    CHECK(!dev.intrqDriven());
+    host.command(ata::CMD_READ_SECTORS);  // the real disk's
+    host.pump();
+    CHECK_EQ(host.fetches[0], 0);
+    CHECK(!(host.altStatus() & ata::ST_BSY));
+    std::vector<uint8_t> d;
+    host.packet({mmc::OP_TEST_UNIT_READY}, d);  // the unit attention
+    CHECK(!dev.externalSelected());
+    CHECK_EQ(host.packet({mmc::OP_READ_10, 0, 0, 0, 0, 3, 0, 0, 1}, d) & ata::ST_ERR, 0);
+    CHECK(d == discFrames(3, 1));
+    host.select(0);
+    CHECK(dev.externalSelected());
+    CHECK_EQ(host.fetches[0], 0);
+}
+
+// Our CD-ROM alone as device 0, a real drive as device 1: the CD-ROM no
+// longer answers 00h for device 1, it answers nothing.
+TEST(hdcd_sharing_cdrom_as_device_0_beside_a_real_drive) {
+    Device dev(DISK, nullptr, &DISC, 0);
+    dev.setExternal();
+    GeneratedDisk disk(DISK.total_sectors);
+    DiscSource disc;
+    Host host{dev, {&disc, &disc}};
+    CHECK(!dev.externalSelected());
+    host.select(1);
+    CHECK(dev.externalSelected());
+    CHECK(!dev.intrqDriven());
+    host.select(0);
+    CHECK(!dev.externalSelected());
+    CHECK_EQ(host.signature(), 0xEB14);
+}
+
+// The host selects the real disk while our CD-ROM fetches: from then on
+// nothing of ours is driven, and the CD-ROM's own copy of the selection
+// follows (it ignores the rest of the write while busy).
+TEST(hdcd_sharing_selection_follows_while_the_cdrom_is_busy) {
+    Device dev(DISK, nullptr, &DISC);
+    dev.setExternal();
+    GeneratedDisk disk(DISK.total_sectors);
+    DiscSource disc;
+    Host host{dev, {&disk, &disc}};
+    std::vector<uint8_t> d;
+    host.packet({mmc::OP_TEST_UNIT_READY}, d);
+    host.serve = false;
+    host.select(1);
+    dev.write(Reg::LbaMid, 0xFE);
+    dev.write(Reg::LbaHigh, 0xFF);
+    host.command(atapi::CMD_PACKET);
+    host.pump();
+    const uint8_t p[12] = {mmc::OP_READ_10, 0, 0, 0, 0, 0, 0, 0, 1};
+    for (unsigned i = 0; i < 6; ++i) dev.write(Reg::Data, uint16_t(p[2 * i] | p[2 * i + 1] << 8));
+    host.pump();
+    CHECK(host.altStatus() & ata::ST_BSY);  // the CD-ROM, fetching
+    host.select(0);
+    CHECK(dev.externalSelected());
+    CHECK(!dev.intrqDriven());
+    CHECK(!dev.intrq());
+    host.serve = true;
+    host.pump();
+    CHECK(!dev.intrqDriven());  // its interrupt waits for device 1 to be selected
+    host.select(1);
+    CHECK(!dev.externalSelected());
+}
+
+// ---- The register table's way (main.cpp's runTable): blocks taken whole ----------
+
+namespace {
+// A packet's words arrive as one block; data in is taken a block at a time.
+uint8_t tablePacket(Host& host, std::initializer_list<uint8_t> bytes, std::vector<uint8_t>& out, int unit, uint16_t limit) {
+    Device& dev = host.dev;
+    uint8_t p[12] = {};
+    unsigned n = 0;
+    for (uint8_t b : bytes) p[n++] = b;
+    out.clear();
+    host.select(unit);
+    dev.write(Reg::ErrorFeatures, 0);
+    dev.write(Reg::LbaMid, limit & 0xFF);
+    dev.write(Reg::LbaHigh, limit >> 8);
+    host.command(atapi::CMD_PACKET);
+    uint16_t* dest = nullptr;
+    uint16_t left = 0;
+    CHECK(dev.dataOutRemaining(dest, left));
+    CHECK_EQ(left, 6);
+    std::memcpy(dest, p, sizeof p);
+    dev.consumeDataOut(left);
+    CHECK(!dev.dataOutRemaining(dest, left));
+    CHECK(dev.commandQueued());
+    CHECK(host.altStatus() & ata::ST_BSY);
+    for (int guard = 0; guard < 100000; ++guard) {
+        if (!host.waitNotBusy()) return 0xFF;
+        uint8_t st = host.reg(Reg::StatusCommand);
+        if (!(st & ata::ST_DRQ)) return st;
+        uint16_t count = uint16_t(host.reg(Reg::LbaMid) | host.reg(Reg::LbaHigh) << 8);
+        const uint16_t* next = nullptr;
+        CHECK(dev.dataInRemaining(next, left));
+        CHECK_EQ(left, (count + 1) / 2);
+        const uint8_t* b = reinterpret_cast<const uint8_t*>(next);
+        out.insert(out.end(), b, b + count);
+        dev.consumeDataWords(left);
+    }
+    return 0xFF;
+}
+}  // namespace
+
+TEST(hdcd_table_packets_and_blocks_taken_whole) {
+    for (int unit = 0; unit < 2; ++unit) {  // the CD-ROM alone as device 0, and beside the disk
+        Device dev(DISK, nullptr, &DISC, uint8_t(unit));
+        GeneratedDisk disk;
+        DiscSource disc;
+        Host host{dev, {unit ? static_cast<BlockSource*>(&disk) : &disc, &disc}};
+        std::vector<uint8_t> d;
+        tablePacket(host, {mmc::OP_TEST_UNIT_READY}, d, unit, 0xFFFE);  // the unit attention
+        CHECK_EQ(tablePacket(host, {mmc::OP_TEST_UNIT_READY}, d, unit, 0xFFFE), ata::ST_DRDY);
+        CHECK_EQ(tablePacket(host, {mmc::OP_INQUIRY, 0, 0, 0, 36}, d, unit, 14), ata::ST_DRDY);  // blocks of 14 bytes
+        CHECK_EQ(d.size(), size_t(36));
+        CHECK_EQ(tablePacket(host, {mmc::OP_READ_10, 0, 0, 0, 0, 7, 0, 0, 3}, d, unit, 2048), ata::ST_DRDY);
+        CHECK(d == discFrames(7, 3));
+        if (unit) {  // the disk's own blocks still go the disk's way
+            std::vector<uint16_t> words;
+            CHECK_EQ(host.readSectors(1234, 2, words) & (ata::ST_ERR | ata::ST_DRQ), 0);
+            CHECK(words == diskWords(1234, 2));
+        }
+    }
+}
+
+TEST(hdcd_table_no_packet_block_for_the_other_drive_or_after_a_reset) {
+    Device dev(DISK, nullptr, &DISC);
+    uint16_t* dest;
+    uint16_t left;
+    dev.write(Reg::Device, 0xB0);
+    CHECK(!dev.dataOutRemaining(dest, left));  // no command yet
+    dev.write(Reg::StatusCommand, atapi::CMD_PACKET);
+    CHECK(dev.dataOutRemaining(dest, left));
+    dev.write(Reg::Device, 0xA0);
+    CHECK(!dev.dataOutRemaining(dest, left));
+    dev.write(Reg::Device, 0xB0);
+    CHECK(dev.dataOutRemaining(dest, left));
+    dev.consumeDataOut(2);  // part of it: the rest is still wanted
+    CHECK(dev.dataOutRemaining(dest, left));
+    CHECK_EQ(left, 4);
+    dev.hardReset(true);
+    CHECK(!dev.dataOutRemaining(dest, left));
+    dev.hardReset(false);
+    dev.write(Reg::Device, 0xB0);
+    CHECK(!dev.dataOutRemaining(dest, left));
+}
+
 void runHdcdTests() {
     RUN(hdcd_each_device_shows_its_signature);
     RUN(hdcd_a_bios_probe_finds_a_disk_and_a_cdrom);
@@ -742,4 +899,9 @@ void runHdcdTests() {
     RUN(hdcd_disk_writes_with_a_cdrom_beside_it);
     RUN(hdcd_task_file_writes_reach_both_devices);
     RUN(hdcd_quiet_writes_match_write);
+    RUN(hdcd_sharing_cdrom_as_device_1_beside_a_real_disk);
+    RUN(hdcd_sharing_cdrom_as_device_0_beside_a_real_drive);
+    RUN(hdcd_sharing_selection_follows_while_the_cdrom_is_busy);
+    RUN(hdcd_table_packets_and_blocks_taken_whole);
+    RUN(hdcd_table_no_packet_block_for_the_other_drive_or_after_a_reset);
 }

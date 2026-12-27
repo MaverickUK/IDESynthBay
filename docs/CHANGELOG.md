@@ -4,6 +4,198 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.16] - 2026-12-27 (branch `cd-audio`)
+
+### Added
+- **Settings from Windows:** the control program's *Settings* chooses how fast the hard disk is (`seek_timing`, from then on) and which disc is in the CD-ROM drive at power-on (`cdrom`). They're saved in `HDDSYNTH.INI`. The firmware takes only those two and `cd_volume`, and refuses a change if any other setting would come out different ([windows-control.md](windows-control.md)).
+- **`cd_volume`** in `HDDSYNTH.INI`, 0 to 100: how loud CD music plays, from power-on. The program's volume window saves it as it closes, so it now holds in DOS too.
+
+### Changed
+- **The program is called IDE Synth Bay 9x** (`SYNTHBAY.EXE`, was `ISBTRAY.EXE`), with an icon drawn from the project's logo. Installing it removes the old one.
+- **`HDDSYNTH.INI` survives a power cut while it's being saved** (console `E` too): the new file is written beside it as `HDDSYNTH.NEW`, read back, and only then takes its place; the drive finds either at its next start. Before, the file was emptied first.
+
+### Fixed
+- A `#` in a quoted value no longer starts a comment, so `cdrom = "Disc #1.iso"` with a space before the `#` works.
+
+### Tested
+- Native tests: 117,497 checks, 0 failures. Simulation: 605 passed. All the program uses is in the DLLs from the Packard Bell's Windows 95.
+- **On PCB rev 0.4 with the PC off:** `cd_volume` added by console `E` with the new way of saving; after a restart every setting read the same.
+- **On the Packard Bell (Windows 95):** the program replaced the old one, changed discs, and its volume slider changes the music (dev.15's open question). Volume, `seek_timing = voice91` and `cdrom` were saved from Windows in about 32 ms each, with music playing: no gaps or read errors. With voice91, disk commands went from 1.5 to 15 ms on average.
+- **After a restart of the board (PC off),** it came back with the disc (`DOOM_SE.ISO`) and `seek_timing = off` chosen in Windows, and every other setting as before.
+- **Music while the PC reads the same disc** (dev.12's open question): 104 MB copied from `T7G1.CUE` to the hard disk in about 95 s while its audio track played: no gaps heard, 0 underruns, 0 read errors, the ring never under 19 of its 64 KB. The copy stopped there, with no error, of the disc's 613 MB.
+- **The speed run owed since dev.8,** through the USB adapter by multiword DMA 2: reads 6.66-6.68 MB/s and writes 12.15, against 6.62-6.64 and 12.17-12.21 for dev.6 the same evening; random 4 KB reads 790-793 a second against 806-820, within what one build varies by. Core 1's layout is recorded for both drive builds ([speed-log.md](speed-log.md)).
+- **Not yet tested:** starting with a `cd_volume` other than 100, and a power cut in the middle of a save.
+
+## [0.37.0-dev.15] - 2026-12-27 (branch `cd-audio`)
+
+### Added
+- **A Windows 95 control program, `ISBTRAY.EXE`,** on the tools disc: an icon next to the clock whose menu lists the discs on the SD card and changes them, ejects, opens a slider for the CD music's volume, and shows the drive's status. Opened from the disc, it offers to install itself in the Windows folder and to start with Windows. It remembers the volume and sets it when it starts. A list longer than the screen goes into columns.
+- **The commands behind it** (D0h, [windows-control.md](windows-control.md)): status, list and refresh the discs, change disc, volume. Core 1 passes all but the volume to core 0 (`mmc::Reply::Ask`, `bay_control`), showing BSY meanwhile. Only names from the card's list, `tools` and `none` are taken as discs. They don't use up the unit attention that tells Windows of a new disc.
+- **A master volume** for CD audio, on top of the one the host's programs set. A reset leaves it; a power cut puts it back to full.
+
+### Tested
+- Native tests: 117,424 checks, 0 failures. Simulation: 605 passed. All the program uses is in the DLLs from the Packard Bell's Windows 95.
+- **On the Packard Bell (Windows 95):** the program installed itself from the tools disc, changed discs (Sam & Max, then both 7th Guest discs), ejected and put one back; its 57 commands all worked. The volume slider moves, but no music was playing: **its effect on the sound is untested.**
+- **Owed:** as dev.8, the speed run and core 1's layout.
+
+## [0.37.0-dev.14] - 2026-12-27 (branch `cd-audio`)
+
+### Added
+- **A tools disc built into the firmware:** `cdrom = tools`, or console `M tools`, serves a small CD from flash with the Windows programs that come with the drive (`firmware/windows/`, `scripts/embed_tools.py`), so they need no SD card and always match the firmware.
+- `ISBPROBE.EXE` on it, for Windows 95: tests whether Windows passes commands, and data both ways, through ASPI to the CD-ROM unchanged.
+- IDE Synth Bay's own packet command (D0h with "ISB"), so far `hello` (the firmware's version) and `check` (does the host's data arrive whole). Without "ISB" it's refused as unknown, as before.
+
+### Tested
+- Native tests: 116,503 checks, 0 failures. Simulation: 605 passed. The Mac opens the disc and reads the program back whole; all it uses is in the DLLs from the Packard Bell's Windows 95.
+- **On the Packard Bell (Windows 95):** `M tools` while Windows ran was noticed by itself, and `ISBPROBE.EXE` passed every line: the volume set and read back, our own command with data each way, and a wrong byte noticed.
+- **Owed:** as dev.8, the speed run and core 1's layout.
+
+## [0.37.0-dev.13] - 2026-12-27 (branch `cd-audio`)
+
+### Added
+- **The host can set the CD volume:** MODE SELECT(6) and (10) with the audio control page (0Eh), each side's volume and which channel it plays; MODE SENSE gives it back, and page 2Ah says 256 levels. Changes ramp over 6 ms at most, so they don't click. RESET# puts it back to full.
+- **Data from the host for a packet** (`mmc::Reply::Take`): up to 256 bytes into the CD-ROM's reply buffer, by PIO in blocks of the host's byte count, by the register table's data-out DMA, or by multiword DMA. The way in for the control program too ([windows-control.md](windows-control.md)).
+- Console `AUDIO volume` lines, and `audio_volume` in `s`.
+
+### Tested
+- Native tests: 116,493 checks, 0 failures. Simulation: 605 passed.
+- **On the Packard Bell (Windows 95, AWE32):** Windows set the volume five times, all taken (153 of 255 each side in Media Player, 150 as Monkey Island's track 15 started); none was refused, as they were in dev.12. Volume Control's CD slider works too; it most likely moves the AWE32's own mixer, as no request to the drive came with it. Left and right are the right way round since the audio cable was turned. No gaps or read errors.
+- **Owed:** as dev.8, the speed run and core 1's layout.
+
+## [0.37.0-dev.12] - 2026-12-27 (branch `cd-audio`)
+
+### Added
+- **CD audio on PCB rev 0.4** (docs/atapi.md, CD audio): the CD-ROM lists a CUE sheet's audio tracks and plays them to the CD audio header. PLAY AUDIO(10), (12) and MSF, PAUSE/RESUME, STOP PLAY/SCAN, READ SUB-CHANNEL, and mode page 0Eh. Samples are read ahead from the card by core 0 and go through a filter to PWM. The tracks must share one BIN; other boards show the data track alone, as before.
+- Console `n` plays the disc's next audio track and `N` stops it, with no host needed; `s` has `audio...` fields.
+- The trace shows an unhandled packet's opcode (`?be`, not `?`).
+
+### Changed
+- A CUE sheet is read up to 16 KB (was 1.5 KB), from the heap.
+- With audio tracks, READ CAPACITY gives the whole disc's length, and reading an audio track as data fails with 64h.
+
+### Tested
+- Native tests: 116,288 checks, 0 failures. Simulation: 605 passed. On the Mac, the same code lists Monkey Island's 25 tracks, and 10 s of its track 2 come out as in the BIN (correlation 0.999, no gaps); noise up to 16 kHz is 72-78 dB below full scale (an ideal output, not the board's).
+- On PCB rev 0.4 with the PC off: tracks 2, 3 and 4 played for 10 s each (console `n`) with no gaps or read errors, the ring never under 61 of 64 KB once full. The interrupt takes at most 0.29 ms of each 2.9 (0.6 before the filter used the DSP instructions).
+- **On the Packard Bell (Windows 95, AWE32's CD IN), `MONKEY.CUE`:** Media Player's CD Audio plays, and jumps between tracks; it sounds fine. Tracks 2 to 5 logged: no gaps, read errors or `STUCK`. Windows also sent MODE SELECT (55h) five times, refused: the volume can't be set yet.
+- **Not yet tried:** music while the PC reads data from the same disc, and a game. **Owed:** as dev.8, the speed run and core 1's layout.
+
+## [0.37.0-dev.11] - 2026-12-27 (branch `cd-audio`)
+
+### Added
+- **A test tone on PCB rev 0.4's CD audio header** (console `a`, on and off): 381 Hz on the left, 763 Hz on the right, then both, 2 s each, off by itself after 5 minutes. PWM slice 10 on GPIO 44-45, 10 bits at 195 kHz, one DMA channel; half of full scale. It checks the header's order and the level before any CD audio is played.
+
+### Tested
+- **On the Packard Bell, into the AWE32's CD IN, with Windows 95 running:** both channels heard, a good level, no hiss, buzz or crackle. The channels came out swapped (the high tone on the left); the cable is probably plugged in backwards, still to be checked.
+- Native tests: 26,432 checks, 0 failures. Simulation: 605 passed. **Owed:** as dev.8, the speed run and core 1's layout.
+
+## [0.37.0-dev.10] - 2026-12-27 (branch `cable-sharing`)
+
+### Fixed
+- **Replies of 14 bytes or less from the CD-ROM showed BSY instead of DRQ on the register table** (since dev.8). The DMA channel that streams a block ends, and writes BSY, once its last word is in the PIO's 8-word FIFO; a block that short fitted whole, before the host had read any of it. Windows 95's `ESDI_506.PDR` resets a packet device that shows BSY at its interrupt (from its disassembly). Short blocks now get 8 spare words after them, not one (`table_rules::spareWords`), so the channel ends as the host takes the last word.
+
+### Found (dev.9 on the Packard Bell, `SAMMAX.CUE`)
+- dev.9's read-back fix works: `OAKCDROM.SYS` takes the CD-ROM and reads its table of contents and first sector. Windows 95's own driver finds it too.
+- No hard disk command stuck or failed; 11,019 sectors checked on the cable, none bad.
+- Windows reached the desktop and froze during the startup sound. In its last seconds the driver reset the CD-ROM 14 times, twice after each REQUEST SENSE and after two READ TOCs. That fits the fault above; that it caused the freeze isn't proven.
+
+### Tested
+- **On the Packard Bell (Pentium 200, Windows 95 OSR2), PCB rev 0.4:** boots to the desktop, D: opens (`SAMMAX.CUE`), and files copied from it to the desktop. 472 READ(10)s, 11.4 MB, none failed; no driver resets after start-up and no `STUCK`; the hard disk's 10,350 commands had no failures but the DEVICE RESET a hard disk refuses; 11,560 of its sectors checked on the cable, none bad (spot checks). The copied files weren't compared with the disc's.
+- Native tests: 23,867 checks, 0 failures. Simulation: 605 passed; the short-block test now checks Status before the data, and fails for 1 to 7 words with one spare.
+- **Owed:** as dev.8, the speed run and core 1's layout.
+
+## [0.37.0-dev.9] - 2026-12-27 (branch `cable-sharing`)
+
+Two faults of the register table, found on the Packard Bell (Pentium 200) with dev.8. Results in dev.10.
+
+### Fixed
+- **A register written and read straight back gave the old value.** The table answers from what core 1 last published, a pass of its loop behind the host's writes. `OAKCDROM.SYS`, after resetting the CD-ROM, writes 55h to LBA Mid, reads it back, and drops the drive if it differs (from its disassembly). Core 1 now takes an interrupt at each write and puts Sector Count, LBA Low, Mid, High and Device in the table at once (`writeArrived`); it's off while a data-out block comes in.
+- **A command could stop between two blocks, both sides waiting.** The likely cause, not proven: with the next block already in RAM, the drive was ready within a microsecond of the last word, and a host that checks Status straight after a block cleared the new interrupt before the PC had taken it. The table now shows BSY for at least 10 us after every command and block (`cfg::TABLE_BSY_US`, `table_rules.h`), as blocks written by the host already had. INTRQ is also lowered at a block's end if no Status read had acknowledged it, so the next interrupt always makes an edge.
+
+### Added
+- `s` on the table: `table_unacked` (blocks whose interrupt no Status read had acknowledged) and `table_busy_reads` (Status reads that found BSY). A `STUCK table` line gives Status, INTRQ and both counts.
+- `check_core1_ram.py` checks the write interrupt's handler too.
+
+### Found (dev.8 on the Packard Bell, `SAMMAX.CUE` as the CD-ROM)
+- The BIOS detects the CD-ROM. `OAKCDROM.SYS` reset both drives and then sent nothing more, so there was no D:.
+- Windows 95 stopped on its loading screen: `READ_MULTIPLE 164777 126` waited after one block of 16. Safe mode then reached the desktop, about 11,000 reads and 4,600 writes, none failed.
+
+### Tested
+- Native tests: 23,603 checks, 0 failures. Simulation: 605 passed, among them the driver's write and read-back at the PIIX's timing, which fails with core 1 a loop pass behind (2 us assumed) and passes with the interrupt (450 ns assumed; neither is measured on the board).
+- **Owed:** as dev.8, the speed run and core 1's layout.
+
+## [0.37.0-dev.8] - 2026-12-27 (branch `cable-sharing`)
+
+### Added
+- **The register table serves a CD-ROM** (as device 1 beside the hard disk, or alone as device 0), for PCs whose BIOS doesn't wait for IORDY. With `register_table = on` (or `P t`) a CD-ROM no longer switches the drive to `ide_bus`; without it nothing changes. PIO only, as the table is.
+  - PACKET's 12 bytes come in as a 6-word data-out block by DMA (`dataOutRemaining`/`consumeDataOut`, now on `atapi::Device` and `hdcd::Device` too).
+  - With a CD-ROM, a block's end is settled before any write that follows it: a host that selected the other drive straight after a block's last word would have left it unfinished.
+  - Console `M`'s disc changes work on the table.
+
+### Tested
+- Native tests: 23,568 checks, 0 failures. Simulation: 601 passed, with command packets and data blocks of 1-18 words, on hosts that wait for IORDY and hosts that don't (the PIIX's timing).
+- **Owed:** core 1's layout check fails (`loop1` 12 bytes longer, `.bss` moved): run `-m speed` through the USB adapter, then record the layout. Not yet on a retro PC.
+
+## [0.37.0-dev.7] - 2026-12-27 (branch `cable-sharing`)
+
+### Changed
+- **The drive calls itself `IDE Synth Bay`** (IDENTIFY's model, shown by the BIOS and the operating system; it was `HDDSYNTH PROTO`). Device 1 is `IDE Synth Bay Secondary`, and the CD-ROM `IDE Synth Bay CD-ROM` (`IDESynth` / `Bay CD-ROM` in INQUIRY). Serial numbers are unchanged. The rig's `find_disk` matches the new name and the old one.
+
+### Found
+- **The Pentium 200 (a Packard Bell Executive MM 9001 S) on PCB rev 0.4, with 0.37.0-dev.6:**
+  - On early answers (`bus = early`, `isa = off`, `dma = off`) the BIOS doesn't detect the drive: after each of six IDENTIFYs it reads LBA Mid and High 40-150 us later without waiting for IORDY, and core 1 answers 2-7 us late. The BB48 got through on 0.23.6-0.23.14; what changed since isn't known.
+  - **On the register table (`P t`) it's detected and boots Windows 95 from `P200.IMG`**, the table's first retro PC with a PIIX: 6,067 commands (5,099 READ MULTIPLE, 961 WRITE MULTIPLE), none failed; 23,401 sectors checked on the cable, none bad (spot checks). `iordy_ignored` isn't measured on the table.
+
+## [0.37.0-dev.6] - 2026-12-14 (branch `cable-sharing`)
+
+Sharing the cable: a fault on the data lane found in simulation and fixed, and the handshake tried on the board.
+
+### Fixed
+- **The data lane on a shared cable** (`ide_bus::syncSharing`): once the host had read our block, `ide_data_in` held the DMA channel's spare word and waited for the next data read to drive it. On a shared cable that read is the real drive's, so both drives would have driven DD for its first word, once per switch between the drives. Core 1 now restarts `ide_data_in` when the real drive is selected. Only with sharing on.
+
+### Added
+- `S`'s sharing line gives `handshake_ms`: when device 1's reset handshake first asserted DASP#, in ms from power-on (device 0 looks for it about 450 ms after RESET#).
+- `test_data_lane_sim.py`: `test_sharing_foreign_data_reads_not_driven` (the fault, unfixed and fixed) and `test_sharing_back_to_ours_after_foreign_reads` (the real drive's data reads leave IRQ 4 set; our next block is still served from its first word).
+
+### Found
+- On the data lane the real drive's PIO data reads aren't held: `ide_bus_data` releases IORDY about 40 ns after the strobe without core 1 (under 200 ns in the simulation). Only its register accesses, and its data on `ide_bus` and early answers, wait for core 1.
+
+### Tested
+- Native tests: 23,452 checks, 0 failures. Simulation: 537 passed.
+- With sharing off, through the JMicron on the Mac, the test disk, multiword DMA 2: `-m speed` reads 6.51-6.52 MB/s (dev.5: 6.51-6.53), random 4 KB 833-863 IOPS, writes 13.23-13.38 MB/s; slices 3-4 passed; a 20-minute soak (seed 2853531544): 1,875 MB, 64,644 DMA commands, no mismatches, 3.2 million sectors checked on the cable, none bad. Core 1's code didn't move; `.bss` moved 384 bytes (the layout is recorded again).
+- On the board with `device0 = external` (no second drive): DASP# and PDIAG# asserted at start-up and released about 30 s later with no command. The handshake started 98 ms after a restart with the test disk, 108 ms with `HDDBENCH.IMG` from the card (warm restarts; a cold power-on not yet measured).
+
+## [0.37.0-dev.5] - 2026-12-13 (branch `cable-sharing`)
+
+Sharing the cable with a real drive, steps 1-3 of [docs/cable-sharing.md](cable-sharing.md): the settings, the drive staying off the bus while the real drive is selected, and device 1's reset handshake. Host-tested only; not yet on a cable with a real drive.
+
+### Added
+- **`device0 = external` or `device1 = external`** (experimental, PCB rev 0.4): a real drive is that device.
+  - With `device0 = external`, `device1`'s image or CD-ROM is served as device 1. With `device1 = external`, `device0` is served as before and device 1 is left alone.
+  - `S` prints `CONFIG sharing external=... ours=... csel=...`.
+  - The register table and the bus observer are off while sharing.
+- **No answers for the real drive:**
+  - `ata::Device` and `hdcd::Device` get `setExternal()` and `externalSelected()`.
+  - While the real drive is selected, core 1's answers drive no DD lines (`ide_bus::setSharing`, `syncSharing`), no command of ours runs and INTRQ isn't driven. EXECUTE DEVICE DIAGNOSTIC still runs on both.
+  - The selection follows Device writes even while our device is busy.
+- **Device 1's reset handshake** (`cable_handshake.h`, core 0):
+  - After RESET#, DASP# at once and PDIAG# 1 ms later, held until our first command (or 30/31 s).
+  - After SRST or EXECUTE DEVICE DIAGNOSTIC, PDIAG# again.
+  - `board::setPdiag()` drives PDIAG# open drain.
+  - Core 1 counts RESET# releases, and the devices count soft resets (`softResets()`).
+
+### Changed
+- **Every `CORE1_RAM` function starts on a 32-byte boundary** (`core1_ram.h`), so a change to one function can't shift the ones after it within RAM's bank period.
+  - With sharing off, dev.5 first read 2.5-3.5% slower by DMA, from code that never ran: `ata_device.cpp`'s functions come first in core 1's block, and their few dozen extra bytes moved the bus loop after them.
+  - Aligned, reads are 6.51-6.53 MB/s against dev.4's 6.44-6.45 the same day ([speed-log.md](speed-log.md)).
+  - Core 1's block is 14,512 bytes (was 13,040). Free heap with the test disk is 8 KB.
+- Sharing's per-read check became a mask table core 1 rewrites only when the selection may change (`ide_bus::syncSharing`, after writes, commands and resets), and `ata::Device`'s new members sit in padding or after the sector buffers, which had moved 8 bytes on.
+
+### Tested
+- Native tests: 23,448 checks, 0 failures (23 new: the roles, latched writes, resets, the selection while busy, the CD-ROM either side, `share()`, the handshake's timing).
+- All three builds; `check_core1_ram` is clean; the layout is recorded for both drive builds.
+- `-m speed` on the test disk, with sharing off, against dev.4 measured the same day: reads 6.51-6.53 MB/s (6.44-6.45), random 4 KB 826-850 IOPS (823-895), writes 13.33-13.38 MB/s (13.32-13.43).
+- The card soak with `write_back = on`, in RAM, on dev.4 (13 Dec): an hour, 7.06 GB written and 10.64 GB read, every sector checked, no card lost or restarted.
+
 ## [0.37.0-dev.4] - 2026-12-13 (branch `async-card-writes`)
 
 The write-back cache drains without waiting for the card, so the card's stalls no longer reach a host writing at a retro PC's pace ([docs/write-back.md](write-back.md)).

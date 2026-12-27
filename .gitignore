@@ -9,6 +9,7 @@ firmware/host/runs/
 firmware/host/.venv/
 firmware/src/*.pio.h
 firmware/src/welcome_text.h
+firmware/src/tools_iso.h
 firmware/host/rig.env
 
 # Personal Claude Code settings

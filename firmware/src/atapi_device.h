@@ -58,6 +58,10 @@ struct CommandInfo {
     uint8_t packet;
 };
 
+// A fetch for this unit isn't a sector: its buffer holds a packet for core 0 to
+// answer (bay_control.h), and the data the host sent with it, from byte 16.
+constexpr uint8_t CONTROL_UNIT = 2;
+
 class Device {
 public:
     // `info.total_sectors`: the image's 512-byte sectors (four per frame), or
@@ -68,6 +72,10 @@ public:
     explicit Device(const IdentifyInfo& info, uint8_t position = 0);
     // Whether the host has this drive selected (DEV matches its position).
     bool selected() const { return !notSelected(); }
+    // Sharing the cable with a real drive as the other device
+    // (docs/cable-sharing.md): the selection follows Device writes even while
+    // busy, so INTRQ and the answers stop for the real drive at once.
+    void setExternal() { external_ = true; }
 
     // ---- Bus side (as ata::Device) ------------------------------------------
 
@@ -87,12 +95,29 @@ public:
     }
     void consumeDataWords(uint16_t n);
 
+    // The command packet, or a packet's data from the host, as a data-out block, for a bus program that takes data
+    // writes by DMA (the register table; as ata::Device's): where its next words
+    // go, then consumeDataOut(n), which queues the packet (or the data) once it's whole.
+    __attribute__((always_inline)) bool dataOutRemaining(uint16_t*& dest, uint16_t& left) {
+        if (notSelected() || !(status_ & ata::ST_DRQ) || dma_out_) return false;
+        if (receiving_data_) {
+            dest = reply_ + take_at_;
+            left = uint16_t(take_block_ - take_at_);
+            return true;
+        }
+        if (!receiving_packet_) return false;
+        dest = reinterpret_cast<uint16_t*>(packet_) + packet_words_;
+        left = uint16_t(mmc::PACKET_BYTES / 2 - packet_words_);
+        return true;
+    }
+    void consumeDataOut(uint16_t n);
+
     void write(Reg reg, uint16_t value);
 
-    // A Command write, and (here also) a command packet's last word: queued
+    // A Command write, and (here also) a command packet's or its data's last word: queued
     // under BSY, then run as core 1's next job.
     void queueCommand(uint8_t command);
-    bool commandQueued() const { return command_queued_ || packet_queued_; }
+    __attribute__((always_inline)) bool commandQueued() const { return command_queued_ || packet_queued_ || data_queued_; }
     void runQueuedCommand();
 
     void setReadAhead(bool on) { read_ahead_ = on; }
@@ -107,7 +132,7 @@ public:
     __attribute__((always_inline)) bool intrqInline() const {
         return irq_pending_ && !notSelected() && !(device_control_ & ata::DC_NIEN);
     }
-    bool intrqDriven() const { return !notSelected() && !(device_control_ & ata::DC_NIEN); }
+    __attribute__((always_inline)) bool intrqDriven() const { return !notSelected() && !(device_control_ & ata::DC_NIEN); }
 
     // ---- Sector fetches (handed to core 0) ---------------------------------
 
@@ -130,14 +155,21 @@ public:
     // running or queued, no packet coming in, no fetch outstanding. Only then
     // may the disc change (changeDisc), so no fetch for one disc is ever served
     // from the next. A reset ends anything under way, so it comes soon.
-    bool discIdle() const { return idle(); }  // the name hdcd::Device gives it
-    bool idle() const {
-        return commands_started_ == commands_completed_ && !command_queued_ && !packet_queued_ &&
-               !receiving_packet_ && !fetch_pending_ && !data_ && !(status_ & ata::ST_BSY);
+    __attribute__((always_inline)) bool discIdle() const { return idle(); }  // the name hdcd::Device gives it
+    __attribute__((always_inline)) bool idle() const {
+        return commands_started_ == commands_completed_ && !command_queued_ && !packet_queued_ && !data_queued_ &&
+               !receiving_packet_ && !receiving_data_ && !fetch_pending_ && !data_ && !(status_ & ata::ST_BSY);
     }
     // Core 1, when idle(): the disc is now `total_sectors` long (0: none),
-    // which the host learns as a real drive tells it (mmc::discChanged).
-    void changeDisc(uint32_t total_sectors);
+    // with these tracks (nullptr: the data alone), which the host learns as a
+    // real drive tells it (mmc::discChanged).
+    void changeDisc(uint32_t total_sectors, const CdTracks* tracks = nullptr);
+    // Once, before the device is used: what plays its audio tracks, and the
+    // tracks of the disc it starts with.
+    void setAudio(cd_audio::Link* audio, const CdTracks* tracks) {
+        mmc_.audio = audio;
+        disc_.tracks = tracks;
+    }
 
     // ---- Not offered: standby -------------------------------------------------
 
@@ -154,7 +186,7 @@ public:
     // PACKET counts as started once its packet is in.
     const CommandInfo& lastCommand() const { return last_; }
     // A PIO DRQ block (core 1 then only serves the bus); not a DMA one.
-    bool transferring() const { return !dma_ && (data_ != nullptr || receiving_packet_); }
+    __attribute__((always_inline)) bool transferring() const { return !dma_ && (data_ != nullptr || receiving_packet_ || receiving_data_); }
     uint32_t discFrames() const { return disc_.frames; }
     const mmc::Sense& sense() const { return mmc_.sense; }
 
@@ -166,7 +198,13 @@ private:
     void beginCommand(uint8_t command);  // counted as started, for the trace
     void startCommand(uint8_t command);
     void startPacket();
+    void packetWordsIn(uint8_t words);  // of the command packet: queued once it's whole
     void runPacket();
+    void finishPacket(const mmc::Reply& r);  // its status phase: good, or its error
+    void ask(uint16_t bytes, const uint8_t* data, uint16_t data_bytes);  // core 0, under BSY
+    void takeBlock();           // DRQ for the next block of a packet's data from the host
+    void dataWordsIn(uint16_t words);  // of it: queued once the block's whole
+    __attribute__((always_inline)) void dropDataOut() { receiving_data_ = data_queued_ = dma_out_ = asking_ = false; }
     void setFeatures();
     void abortWithSignature();  // IDENTIFY DEVICE and READ SECTORS: not a hard disk
     void completeNoData();      // an ATA command's success, with an interrupt
@@ -182,6 +220,7 @@ private:
     IdentifyInfo info_;
     uint8_t position_;     // 0 or 1: which device it is
     uint8_t dev_bit_;      // the Device register's DEV bit that selects it
+    bool external_ = false;  // the other device is a real drive (setExternal)
     uint32_t id_tag_;      // or'ed into fetch ids: 0, or the top bit as device 1
     uint16_t identify_[256];
     // A fetched sector, and a packet's reply, apart: after DEVICE RESET cuts a
@@ -212,9 +251,18 @@ private:
     // PACKET
     bool receiving_packet_ = false;  // DRQ for the command packet
     uint8_t packet_words_ = 0;
-    uint8_t packet_[mmc::PACKET_BYTES] = {};
+    alignas(uint16_t) uint8_t packet_[mmc::PACKET_BYTES] = {};  // aligned: DMA writes it by words
     bool packet_queued_ = false;     // all in: BSY until runQueuedCommand()
     bool packet_command_ = false;    // the data-in belongs to a packet (blocks, interrupt reason)
+    // A packet's data from the host (mmc::Reply::Take), into reply_, in words
+    bool receiving_data_ = false;    // DRQ for a block of it
+    bool data_queued_ = false;       // the block's in: BSY until runQueuedCommand()
+    bool asking_ = false;            // the fetch under way is ask()'s
+    uint16_t ask_bytes_ = 0;         // ...and its answer's length
+    bool dma_out_ = false;           // it comes by DMA: no DRQ block
+    uint16_t take_bytes_ = 0;        // all there is
+    uint16_t take_at_ = 0;           // words in
+    uint16_t take_block_ = 0;        // ...and where this block ends
     uint16_t limit_ = 0;             // the most bytes the host takes per DRQ block
     const uint16_t* buf_ = nullptr;  // what's being sent: one of sectors_, or reply_
     uint16_t buf_bytes_ = 0;         // its length in bytes

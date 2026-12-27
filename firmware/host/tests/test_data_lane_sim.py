@@ -347,3 +347,90 @@ def test_chip_select_without_strobe(programs):
     assert low and min(low) < 100 + 30 + 35 - IORDY_MARGIN_NS
     assert max(low) < 1500 + 100
     assert not block.rx_fifo and not block.irq_flags
+
+
+# ---- sharing the cable with a real drive (docs/cable-sharing.md) -----------------
+
+class SharingCore1(LaneCore1):
+    """LaneCore1 on a shared cable: ours is device 0, the real drive device 1.
+    With `reset_on_foreign`, core 1 resets ide_data_in when a Device write
+    selects the real drive (ide_bus.cpp's syncSharing)."""
+
+    def __init__(self, *args, reset_on_foreign: bool = True, **kw):
+        super().__init__(*args, **kw)
+        self.reset_on_foreign = reset_on_foreign
+        self._reset_pending = False
+
+    def on_word(self, t_ps, sample):
+        super().on_word(t_ps, sample)
+        if self.writes and self.writes[-1][:2] == ("CMD", 6) and self.writes[-1][2] & 0x10:
+            self._reset_pending = self.reset_on_foreign
+
+    def deliver(self, t_ps, block: PioBlock):
+        if self._reset_pending:
+            self._reset_pending = False
+            data_sm = block.sms[1]
+            data_sm.tx_fifo.clear()
+            data_sm.pc = 0
+            data_sm.osr = 0
+            data_sm._delay = 0
+            block.irq_flags &= ~(1 << 4)
+        super().deliver(t_ps, block)
+
+
+def foreign_data_reads(n: int):
+    """The host selects device 1 (the real drive) and reads its data: a
+    command and a status poll first, as a real host would."""
+    return ([Access(True, "CMD", 6, 0xB0), Access(True, "CMD", 7, 0x20)]
+            + [Access(False, "CMD", 0, hold_cs=i < n - 1) for i in range(n)])
+
+
+@pytest.mark.parametrize("reset_on_foreign", [False, True], ids=["unfixed", "fixed"])
+@pytest.mark.parametrize("mode", [0, 3])
+def test_sharing_foreign_data_reads_not_driven(programs, mode, reset_on_foreign):
+    """Our IDENTIFY block, then the real drive selected and 16 of its data
+    reads: our lane must drive none of them. Once our block is read,
+    ide_data_in has taken the spare word and waits for a data read with it,
+    so the real drive's first data word would meet it on DD unless core 1
+    resets ide_data_in when the real drive is selected."""
+    timing = MODES[mode]
+    words = words_for(256)
+    core1 = SharingCore1(250, [words], reset_on_foreign=reset_on_foreign)
+    block = make_block(programs)
+    run = run_host(block, core1, identify_accesses() + foreign_data_reads(16), timing=timing)
+    assert not run.errors, run.errors
+    data = [r for r in run.results if not r.access.write and r.access.addr == 0 and r.access.block == "CMD"]
+    ours, theirs = data[:256], data[256:]
+    for i, r in enumerate(ours):
+        check_read(r, words[i], timing, lane=True)
+    driven = [(i, hex(r.read_value)) for i, r in enumerate(theirs) if r.read_value is not None]
+    if not reset_on_foreign:
+        assert driven, "the unfixed lane is expected to drive the spare word here"
+        return
+    assert not driven, f"our lane drove DD on the real drive's data reads: {driven}"
+    for r in theirs:
+        assert r.wait_ns is None or r.wait_ns < 200, "the real drive's data reads held"
+    assert core1.data_reads_seen == 0
+
+
+@pytest.mark.parametrize("mode", [0, 3])
+def test_sharing_back_to_ours_after_foreign_reads(programs, mode):
+    """The real drive's data reads leave IRQ 4 set (ide_data_in has no word
+    to give). Ours selected again and READ SECTORS: our block, restarted as
+    core 1 restarts every block, is served from its first word."""
+    timing = MODES[mode]
+    first, second = words_for(256, 1), words_for(256, 2)
+    core1 = SharingCore1(250, [first])
+    block = make_block(programs)
+    run = run_host(block, core1, identify_accesses() + foreign_data_reads(16), timing=timing)
+    assert not run.errors, run.errors
+    assert block.irq_flags & (1 << 4), "the real drive's reads were expected to leave IRQ 4 set"
+    core1._busy_until = 0  # run_host's clock starts again at 0
+    core1.blocks.append(list(second))
+    core1.start_on_command = True
+    accesses = [Access(True, "CMD", 6, 0xA0), Access(True, "CMD", 7, 0x20), Access(False, "CMD", 7)]
+    accesses += [Access(False, "CMD", 0, hold_cs=i < 255) for i in range(256)]
+    run = run_host(block, core1, accesses, timing=timing)
+    assert not run.errors, run.errors
+    data = [r for r in run.results if not r.access.write and r.access.addr == 0 and r.access.block == "CMD"]
+    assert [r.read_value for r in data] == second

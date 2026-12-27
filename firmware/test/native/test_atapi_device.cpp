@@ -198,14 +198,14 @@ TEST(atapi_inquiry_in_blocks_of_the_hosts_limit) {
     CHECK_EQ(host.packet({mmc::OP_INQUIRY, 0, 0, 0, 36}, d), ata::ST_DRDY);
     CHECK_EQ(d.size(), size_t(36));
     CHECK_EQ(host.block_bytes.size(), size_t(1));
-    CHECK_STR(std::string(d.begin() + 8, d.begin() + 16), "HDDSYNTH");
+    CHECK_STR(std::string(d.begin() + 8, d.begin() + 16), "IDESynth");
     // A host that takes 15 bytes at a time: blocks of whole words, the last short
     unsigned before = host.interrupts;
     CHECK_EQ(host.packet({mmc::OP_INQUIRY, 0, 0, 0, 36}, d, 15), ata::ST_DRDY);
     CHECK_EQ(d.size(), size_t(36));
     CHECK(host.block_bytes == std::vector<uint16_t>({14, 14, 8}));
     CHECK_EQ(host.interrupts - before, 4u);  // each block, and the status
-    CHECK_STR(std::string(d.begin() + 16, d.begin() + 26), "PRO CD-ROM");
+    CHECK_STR(std::string(d.begin() + 16, d.begin() + 26), "Bay CD-ROM");
     // An odd length: the last word's high byte is padding
     CHECK_EQ(host.packet({mmc::OP_INQUIRY, 0, 0, 0, 7}, d), ata::ST_DRDY);
     CHECK_EQ(d.size(), size_t(7));
@@ -472,7 +472,7 @@ TEST(atapi_reply_survives_a_stale_fetch) {
         d.push_back(uint8_t(v >> 8));
     }
     CHECK_EQ(d[0], 0x05);
-    CHECK_STR(std::string(d.begin() + 8, d.begin() + 16), "HDDSYNTH");
+    CHECK_STR(std::string(d.begin() + 8, d.begin() + 16), "IDESynth");
 }
 
 TEST(atapi_execute_device_diagnostic) {
@@ -622,7 +622,7 @@ TEST(atapi_dma_packets) {
     unsigned before = host.interrupts;
     CHECK_EQ(dmaPacket(host, {mmc::OP_INQUIRY, 0, 0, 0, 36}, d, bursts), ata::ST_DRDY);
     CHECK(bursts == std::vector<uint16_t>({18}));
-    CHECK_STR(std::string(d.begin() + 8, d.begin() + 16), "HDDSYNTH");
+    CHECK_STR(std::string(d.begin() + 8, d.begin() + 16), "IDESynth");
     CHECK_EQ(host.interrupts - before, 1u);  // the status phase only
     // An odd length: the last word's high byte is padding
     CHECK_EQ(dmaPacket(host, {mmc::OP_REQUEST_SENSE, 0, 0, 0, 17}, d, bursts), ata::ST_DRDY);

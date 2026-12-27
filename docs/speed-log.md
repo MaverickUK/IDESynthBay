@@ -298,6 +298,48 @@ The write-back cache ([write-back.md](write-back.md)) adds its read, write, look
 - Reads the same, writes within 0.6%: the layout is recorded for both drive builds. The first run after the replug (7.86 MB/s, 926 IOPS) is left out, as above.
 - With the cache on, `HDDBENCH.IMG`: see [write-back.md](write-back.md) (long copies 8.0 MB/s as without it, 2 MB bursts 13.6).
 
+## 0.37.0-dev.5: core 1's functions on 32-byte boundaries (13-14 Dec 2026)
+
+Cable sharing ([cable-sharing.md](cable-sharing.md)) adds a few dozen bytes to `ata_device.cpp`'s core 1 functions and hooks in `ide_bus.cpp` and `main.cpp`. With sharing off, that code never runs, yet DMA reads came out slower. Measured on rev 0.4 through the JMicron on the Mac, the test disk (`T`), multiword DMA 2, `-m speed` four times after each replug, the first run left out as usual (7.3-7.8 MB/s on every build):
+
+| Build | Sequential read, MB/s | ms per 64 KB in the drive | Random 4 KB, IOPS | Write, MB/s |
+|---|---|---|---|---|
+| 0.37.0-dev.4 (`main`), the control, the same day | 6.45, 6.44, 6.45 | 9.8 | 823-895 | 13.32-13.43 |
+| dev.5 as first built (a mask check per read; core 1's block +588 bytes) | 6.25, 6.24 | 10.1 | 851-861 | 13.29-13.40 |
+| dev.5, the check moved off the read path (+236 bytes) | 6.22, 6.22, 6.20 | 10.2 | 830-831 | 13.06-13.34 |
+| the same, `ata::Device`'s sector buffers back where they were | 6.30, 6.28, 6.29 | 10.0-10.1 | 827-829 | 13.14-13.25 |
+| A: dev.5's core 0 with dev.4's core 1 (byte-identical, same addresses) | 6.57, 6.55, 6.58 | 9.6 | 820-845 | 13.35-13.47 |
+| **C: dev.5 with every CORE1_RAM function 32-byte aligned** | **6.51, 6.52, 6.53** | 9.7 | 826-850 | 13.33-13.38 |
+
+- **Two causes.** First, new members in `ata::Device` moved its sector buffers 8 bytes on (now in padding, and after the buffers). Second, the growth of `ata_device.cpp`'s functions, first in core 1's block, moved the whole bus loop after them by 88 bytes, not a whole bank period. Shrinking the growth from 588 to 236 bytes made no difference; aligning every function did.
+- **The fix:** `CORE1_RAM` now aligns each function to 32 bytes (`core1_ram.h`), so a change to one function can't move the next one within the bank period. Core 1's block is 14,512 bytes (was 13,040). Free heap with the test disk is 8 KB (about 11 before).
+- Build A was faster than dev.4, so core 0's changes cost nothing. The layout is recorded for both drive builds after C.
+- Not measured: PIO, the data lane, the register table.
+
+## 0.37.0-dev.6: the lane's reset on a shared cable (14 Dec 2026)
+
+The fix runs only with sharing on, in core 1's rare code (`CORE1_RAM_RARE`); core 1's hard disk code didn't move, and `.bss` moved 384 bytes on. The same set-up as dev.5 (rev 0.4, the JMicron on the Mac, the test disk, multiword DMA 2, sharing off), the first run after the replug left out (7.71 MB/s):
+
+| Build | Sequential read, MB/s | ms per 64 KB in the drive | Random 4 KB, IOPS | Write, MB/s |
+|---|---|---|---|---|
+| 0.37.0-dev.6 | 6.51, 6.52, 6.51 | 9.7 | 833-863 | 13.23-13.38 |
+
+As dev.5 (6.51-6.53). The layout is recorded for both drive builds.
+
+## 0.37.0-dev.16: CD audio and the control program, `loop1` 12 bytes longer (27 Dec 2026)
+
+Since dev.6, `loop1` grew 12 bytes in its start-up lines, core 0's block shrank 4 bytes, and `.bss` starts 8.5 KB later; the rest of core 1's hard disk code is where it was. Measured as dev.6 (rev 0.4, the JMicron on the Mac, the test disk, multiword DMA 2, no CD-ROM), `-m speed` four times, the first run left out (7.83 and 7.80 MB/s), with dev.6 rebuilt from its commit and run the same evening as the control:
+
+| Build | Sequential read, MB/s | ms per 64 KB in the drive | Random 4 KB, IOPS | Write, MB/s |
+|---|---|---|---|---|
+| 0.37.0-dev.16 | 6.67, 6.68, 6.66 | 9.5 | 793, 790, 791 | 12.15, 12.15, 12.15 |
+| 0.37.0-dev.6, the control | 6.64, 6.62, 6.64 | 9.5-9.6 | 820, 806, 815 | 12.21, 12.17, 12.17 |
+
+- Reads 0.6% faster, writes 0.3% slower, random reads 2.7% slower (one build's have varied by up to 9% from run to run: dev.4's 823-895). The layout is recorded for both drive builds.
+- **The set-up itself measures differently from 14 December:** dev.6 then wrote 13.23-13.38 MB/s and read 6.51-6.52. Against those figures alone, dev.16 looked 8% slower at writing. The cause wasn't looked for (the card's settings, the hub and the Mac may all have changed), so run a control the same day before blaming a build.
+- `g_device_mem`, which holds the sector buffers, is no longer on a 32-byte boundary in dev.16 (it was, by chance, in dev.6). With the two builds this close, that wasn't followed up.
+- One round of each, not A-B-A; the hub was power-cycled between them. Not measured: PIO, the data lane, the register table.
+
 ## Ceilings on this adapter
 
 A 64 KB sequential read, if our part took no longer than each mode's cycle time allows, with the adapter's 10.7 ms per command and ~70 µs per sector unchanged:

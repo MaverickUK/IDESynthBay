@@ -22,6 +22,9 @@
 #include <cstdlib>
 
 #include "board.h"
+#include "audio_out.h"
+#include "bay_control.h"
+#include "host_settings.h"
 #include "psram.h"
 #include "write_back_drive.h"
 #include "bus_sample.h"
@@ -45,6 +48,7 @@
 #include "activity.h"
 #include "auto_bus.h"
 #include "activity_link.h"
+#include "cable_handshake.h"
 #include "drive_config.h"
 #include "drive_params.h"
 #include "drive_timing.h"
@@ -62,6 +66,7 @@
 #include "fetch_mailbox.h"
 #include "ide_bus.h"
 #include "ide_table.h"
+#include "table_rules.h"
 #include "ide_dma.h"
 #include "iocs16.h"
 #include "bus_timing.h"
@@ -196,6 +201,10 @@ bool g_link_on = true;  // HDDSYNTH.INI activity_link; console `L` (core 0 only)
 // For the activity LED (core 0's updateLed): core 1 counts commands as they
 // start and says whether one is running.
 std::atomic<uint32_t> g_command_starts{0};
+std::atomic<uint32_t> g_reset_releases{0};  // RESET# released, by core 1: the cable handshake's
+// The device's count of soft resets (SRST, EXECUTE DEVICE DIAGNOSTIC), once
+// core 1 has made it: the cable handshake's.
+static std::atomic<const std::atomic<uint32_t>*> g_soft_resets{nullptr};
 static SharedFlag g_command_active{false};
 
 // The disk's size, set by core 0 once it has chosen the disk (setup()).
@@ -236,6 +245,9 @@ std::atomic<uint32_t> g_device1_geometry{0};
 // called out of line, from flash.
 bool g_device0_cdrom = false;
 bool g_device1_cdrom = false;
+uint8_t g_external_unit = EXTERNAL_NONE;
+uint8_t g_share_self = EXTERNAL_NONE;
+static_assert(drive_config::Sharing::SILENT == ata::Device::SELF_NONE, "sharing's 'nothing of ours' is the device's");
 bool g_geometry_trimmed = false;  // the cylinders were cut to fit the disk (CONFIG says so)
 const char* g_geometry_from = "auto";  // "set", "partition table" or "auto" (the default), for CONFIG
 
@@ -264,6 +276,7 @@ static bool dmarqWired() {
 std::atomic<uint32_t> g_disc_seq{0};
 std::atomic<uint32_t> g_disc_sectors{0};
 std::atomic<uint32_t> g_disc_done{0};
+std::atomic<const CdTracks*> g_disc_tracks{nullptr};
 
 #if CMD_PROFILE
 volatile uint32_t g_cmd_run_max = 0;   // cycles
@@ -336,7 +349,8 @@ bool offerDmaToLearnedHost() {
 
 static void startDiagnostics() {
     if (g_pio_plan.iordy_timer) iordy_timer::begin(cfg::IORDY_REPORT_NS);
-    if (g_pio_plan.bus_observer) {
+    // Not while sharing the cable: the real drive's sectors and IDENTIFY are its own.
+    if (g_pio_plan.bus_observer && g_external_unit == EXTERNAL_NONE) {
         const IdentifyInfo device1 = device1Identity();
         const bool cdrom1 = g_device1_cdrom;  // a CD-ROM, disc or none
         bus_observer::begin(g_disk_sectors.load(std::memory_order_relaxed), driveIdentity(),
@@ -593,6 +607,7 @@ __attribute__((always_inline)) static inline void runCommandEarlyT(Dev& dev) {
     dev.setWriteBehind(g_write_behind.load());
     uint32_t before = dev.commandsStarted();
     dev.runQueuedCommand();
+    if (__builtin_expect(ide_bus::sharing_on, 0)) ide_bus::syncSharing(dev);  // EXECUTE DEVICE DIAGNOSTIC selects device 0
     ide_bus::updateIntrq(dev);
     if (dev.commandsStarted() != before) {
         g_early_started = dev.commandsStarted();
@@ -621,6 +636,7 @@ __attribute__((noinline)) static void stayAbsent(Dev& dev) {
     ide_dma::endCommand();
     while (g_absent.load()) tight_loop_contents();
     dev.hardReset(false);
+    if (__builtin_expect(ide_bus::sharing_on, 0)) ide_bus::syncSharing(dev);
     ide_bus::restart();
     iordy_timer::requestReset();
     ide_bus::updateIntrq(dev);
@@ -685,6 +701,7 @@ __attribute__((always_inline)) static inline void runDriveT(Dev& dev, bool first
     uint32_t posted_fetch = 0;
     bool reset_low = !bus::high(pinsAsSample(), cfg::PIN_RESET_N);
     if (first) dev.hardReset(reset_low);  // a switched program carries on with the device as it was
+    if (__builtin_expect(ide_bus::sharing_on, 0)) ide_bus::syncSharing(dev);
     const bool early = g_early.load();  // ide_bus_early's samples (early_answers)
     const bool data_lane = ide_bus::dataLaneOn();  // data reads never reach core 1 (docs/data-lane.md)
     unsigned served_with_command = 0;  // accesses served since a command was queued
@@ -767,6 +784,7 @@ __attribute__((always_inline)) static inline void runDriveT(Dev& dev, bool first
             dev.setWriteBehind(g_write_behind.load());
             access_log::note(access_log::COMMAND, 0);
             dev.runQueuedCommand();
+            if (__builtin_expect(ide_bus::sharing_on, 0)) ide_bus::syncSharing(dev);  // EXECUTE DEVICE DIAGNOSTIC selects device 0
             ide_bus::syncDataLane(dev);  // IDENTIFY's block onto the lane, then INTRQ
             access_log::note(access_log::COMMAND, 1);
 #if CMD_PROFILE
@@ -850,7 +868,7 @@ __attribute__((always_inline)) static inline void runDriveT(Dev& dev, bool first
                 if constexpr (std::is_same_v<Dev, hdcd::Device>) {  // a disc change from the console, between commands
                     uint32_t seq = g_disc_seq.load(std::memory_order_acquire);
                     if (seq != g_disc_done.load(std::memory_order_relaxed) && dev.discIdle()) {
-                        dev.changeDisc(g_disc_sectors.load(std::memory_order_relaxed));
+                        dev.changeDisc(g_disc_sectors.load(std::memory_order_relaxed), g_disc_tracks.load(std::memory_order_relaxed));
                         g_disc_done.store(seq, std::memory_order_release);
                     }
                 }
@@ -867,7 +885,9 @@ __attribute__((always_inline)) static inline void runDriveT(Dev& dev, bool first
                 if (low != reset_low) {
                     reset_low = low;
                     dev.hardReset(low);
+                    if (__builtin_expect(ide_bus::sharing_on, 0)) ide_bus::syncSharing(dev);  // device 0 selected
                     if (!low) {
+                        g_reset_releases.fetch_add(1, std::memory_order_relaxed);  // the cable handshake's
                         ide_bus::restart();  // drop anything left from the bus going dead
                         // Time only real traffic: while the host powers up, its
                         // strobes float low, which looks like one long read.
@@ -912,7 +932,7 @@ CORE1_FOR(hdcd::Device, CORE1_RAM_CD)
 // register image in step with the device. Writes come from W's ring, Status
 // reads (which acknowledge the interrupt) from the observer's; data blocks
 // move by DMA, started before the device's DRQ is published and caught up
-// once the block is done. The hard disk only. Never returns.
+// once the block is done. The hard disk, alone or with a CD-ROM. Never returns.
 template <class Dev>
 __attribute__((always_inline)) static inline ide_table::Image tableImage(Dev& dev) {
     constexpr uint32_t DRIVE = ide_table::DRIVE;
@@ -927,10 +947,9 @@ __attribute__((always_inline)) static inline ide_table::Image tableImage(Dev& de
     return m;
 }
 
-// INTRQ with the register table: R1 lowers it as it answers a Status read, in
-// time for a host that checks it straight after (the Innostor bridge waited for
-// it); core 1 sets it only when the device's interrupt changes, so a Status read
-// it hasn't yet seen doesn't raise it again.
+// INTRQ with the register table: core 1 sets it, only when the device's interrupt
+// changes, so a Status read it hasn't yet seen doesn't raise it again. A Status
+// read lowers it once core 1 has seen it in the observer's ring.
 // The level core 1 last set (bit 0 asserted, bit 1 driven), or -1. C lowers
 // INTRQ itself at a Command write, so taking one clears bit 0 here: with data
 // ready at once, the interrupt went off and on again within one pass, and
@@ -944,6 +963,46 @@ __attribute__((always_inline)) static inline void tableIntrq(Dev& dev) {
     if (now == shown) return;
     shown = now;
     ide_table::setIntrq(now & 1, now & 2);
+}
+
+// BSY for a while after every command and block (table_rules.h), and for `s` and
+// STUCK: blocks whose interrupt no Status read had acknowledged.
+static table_rules::BusyHold g_table_hold;
+volatile uint32_t g_table_unacked = 0;
+volatile uint8_t g_table_status = 0;  // Status as last published
+
+// The host has a block whole, and the device is about to move on. An interrupt
+// for it still up is over: lowered now, or the next block's would make no new
+// edge, and a PC takes an interrupt only on the edge.
+template <class Dev>
+__attribute__((always_inline)) static inline void tableBlockEnded(Dev& dev) {
+    g_table_hold.start(time_us_32());
+    if (!dev.intrq()) return;
+    dev.consumeRead(ata::Reg::StatusCommand);
+    g_table_unacked = g_table_unacked + 1;
+    tableIntrq(dev);
+}
+
+// A data block the host has read or written to its end: the device moves on.
+template <class Dev>
+__attribute__((always_inline)) static inline bool tableFinishBlocks(Dev& dev) {
+    bool finished = false;
+    const uint16_t* next;
+    uint16_t* dest;
+    uint16_t left;
+    if (ide_table::dataInDone()) {
+        ide_table::stopDataIn();
+        tableBlockEnded(dev);
+        if (dev.dataInRemaining(next, left)) dev.consumeDataWords(left);
+        finished = true;
+    }
+    if (ide_table::dataOutDone()) {
+        ide_table::stopDataOut();
+        tableBlockEnded(dev);
+        if (dev.dataOutRemaining(dest, left)) dev.consumeDataOut(left);
+        finished = true;
+    }
+    return finished;
 }
 
 template <class Dev>
@@ -960,24 +1019,32 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
     // next block's interrupt). irq_events counts what could raise one.
     uint32_t irq_raised_at = 0;
     uint32_t irq_events = 0, irq_events_shown = ~0u;
+    bool raise_waiting = false;  // the busy hold kept the last pass from publishing
     for (;;) {
         // Writes, in order. A Command write's busy came from C's DMA chain;
         // queueCommand makes the device busy too, so C1 is armed again.
         uint32_t sample;
         while (ide_table::popWrite(sample)) {
+            // With a CD-ROM: a write that follows a block's last word finds the block
+            // finished first. The host may select the other drive straight after it, and
+            // the block then belonged to a drive no longer selected: never finished.
+            if constexpr (std::is_same_v<Dev, hdcd::Device>) dirty |= tableFinishBlocks(dev);
             bus::Block block = bus::block(sample);
             ata::Reg reg = ata::regFor(block == bus::Block::Command, block == bus::Block::Control, bus::address(sample));
             if (reg == ata::Reg::Data || reg == ata::Reg::None) continue;  // WD has the data words
             if (reg == ata::Reg::StatusCommand) {
                 dev.queueCommand(uint8_t(bus::data(sample)));
                 ide_table::armCommandBusy();
+                g_table_hold.start(time_us_32());
                 if (g_table_intrq > 0) g_table_intrq = int8_t(g_table_intrq & ~1);  // C lowered INTRQ
             } else {
                 dev.write(reg, bus::data(sample));
             }
             dirty = true;
         }
-        if (ide_table::statusReadSince(irq_raised_at) && dev.intrq()) {
+        // One during the busy hold is older than the interrupt waiting for its end.
+        const bool holding = g_table_hold.holding(time_us_32(), cfg::TABLE_BSY_US);
+        if (ide_table::statusReadSince(irq_raised_at) && !holding && !raise_waiting && dev.intrq()) {
             dev.consumeRead(ata::Reg::StatusCommand);  // acknowledges the interrupt raised at irq_raised_at
             dirty = true;
         }
@@ -996,6 +1063,13 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
             dirty = true;
         }
         busyTimers(dev);
+        if constexpr (std::is_same_v<Dev, hdcd::Device>) {  // a disc change from the console, between commands
+            uint32_t seq = g_disc_seq.load(std::memory_order_acquire);
+            if (seq != g_disc_done.load(std::memory_order_relaxed) && dev.discIdle()) {
+                dev.changeDisc(g_disc_sectors.load(std::memory_order_relaxed), g_disc_tracks.load(std::memory_order_relaxed));
+                g_disc_done.store(seq, std::memory_order_release);
+            }
+        }
         recordDone(dev);
 
         if (g_absent.load()) {  // console V: off the bus, as if unplugged, until it's lifted
@@ -1020,7 +1094,10 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
             ide_table::stopDataIn();
             ide_table::stopDataOut();
             dev.hardReset(low);
-            if (!low) iordy_timer::requestReset();
+            if (!low) {
+                iordy_timer::requestReset();
+                g_reset_releases.fetch_add(1, std::memory_order_relaxed);
+            }
             record(low ? TraceKind::ResetAssert : TraceKind::ResetRelease, pins);
             dirty = true;
         }
@@ -1035,6 +1112,7 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
         if (ide_table::dataInActive()) {
             if (ide_table::dataInDone()) {
                 ide_table::stopDataIn();
+                tableBlockEnded(dev);
                 if (dev.dataInRemaining(next, left)) dev.consumeDataWords(left);
                 dirty = true;
             } else if (!dev.dataInRemaining(next, left)) {  // the device dropped it (SRST, a reset)
@@ -1052,6 +1130,7 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
         if (ide_table::dataOutActive()) {
             if (ide_table::dataOutDone()) {
                 ide_table::stopDataOut();
+                tableBlockEnded(dev);
                 if (dev.dataOutRemaining(dest, left)) dev.consumeDataOut(left);
                 dirty = true;
             } else if (!dev.dataOutRemaining(dest, left)) {
@@ -1066,10 +1145,18 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
 
         irq_events = dev.commandsCompleted() + dev.commandsStarted() + ide_table::blocksIn() + ide_table::blocksOut() +
                      (ide_table::dataInActive() ? 1u : 0u) + (ide_table::dataOutActive() ? 1u : 0u) * 2u;
+        // Just after a command or a block: Status stays BSY (the DMA wrote it as the
+        // command or the last word went by) and INTRQ low until the hold ends.
+        raise_waiting = g_table_hold.holding(time_us_32(), cfg::TABLE_BSY_US);
+        if (raise_waiting) {
+            dirty = true;
+            continue;
+        }
         // The registers as the device now has them, before anything else is read
         if (dirty || dev.status() != shown_status || irq_events != irq_events_shown) {
             ide_table::publish(tableImage(dev));
             shown_status = dev.status();
+            g_table_status = uint8_t(shown_status);
             if (irq_events != irq_events_shown && dev.intrq()) {  // a new interrupt: raise it, whatever was shown
                 irq_events_shown = irq_events;
                 irq_raised_at = ide_table::observerPosition();
@@ -1082,11 +1169,34 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
     }
 }
 CORE1_RAM_TABLE __attribute__((noinline)) static void runTable(ata::Device& dev) { runTableT(dev); }
+// The CD-ROM's audio (cd_audio.h), on a board that can play it: once, before
+// the loop, in flash (one of check_core1_ram.py's one-offs).
+__attribute__((noinline)) static void attachAudio(hdcd::Device& dev) {
+    dev.setAudio(audio_out::link(), g_disc_tracks.load(std::memory_order_relaxed));
+}
+CORE1_RAM_TABLE __attribute__((noinline)) static void runTable(hdcd::Device& dev) {
+    attachAudio(dev);
+    runTableT(dev);
+}
 
 // The device, constructed by loop1 in storage both kinds share, so RAM holds
 // only the one that runs.
 alignas(hdcd::Device) static unsigned char g_device_mem[sizeof(hdcd::Device)];
 static_assert(sizeof(hdcd::Device) >= sizeof(ata::Device) && alignof(hdcd::Device) >= alignof(ata::Device));
+
+// Sharing the cable with a real drive (docs/cable-sharing.md): core 0 has
+// left the register table off, set ide_bus's sharing and chosen which unit is
+// ours. Once, before the loop: in flash (one of check_core1_ram.py's one-offs),
+// so loop1 and the code after it stay where they were.
+__attribute__((noinline)) static void shareCable(ata::Device& dev) {
+    if (g_external_unit != EXTERNAL_NONE) dev.setExternal(g_share_self);  // 0, 1, or none of ours
+    g_soft_resets.store(&dev.softResets(), std::memory_order_release);
+}
+__attribute__((noinline)) static void shareCable(hdcd::Device& dev) {
+    attachAudio(dev);
+    if (g_external_unit != EXTERNAL_NONE) dev.setExternal();
+    g_soft_resets.store(&dev.softResets(), std::memory_order_release);
+}
 
 // Picks core 1's loop once, by HDDSYNTH.INI: the hard disk alone (with a second
 // disk or folder as device 1, or none) runs ata::Device's, the code bb48_drive
@@ -1097,14 +1207,62 @@ CORE1_RAM void loop1() {
     const IdentifyInfo device0 = driveIdentity();
     const IdentifyInfo device1 = device1Identity();
     const bool cdrom0 = g_device0_cdrom, cdrom1 = g_device1_cdrom;
-    if (g_table.load() && !cdrom0 && !cdrom1)  // the register table: the hard disk only
+    if (g_table.load() && !cdrom0 && !cdrom1)  // the register table
         runTable(*new (g_device_mem) ata::Device(device0, device1.total_sectors ? &device1 : nullptr));
     if (cdrom0 || cdrom1) {  // a CD-ROM alone as device 0 (core 0 leaves device 1 out), or as device 1
         auto& dev = *new (g_device_mem) hdcd::Device(device0, nullptr, cdrom0 ? &device0 : &device1, cdrom0 ? 0 : 1);
+        if (g_table.load()) runTable(dev);  // never with a shared cable (disks.cpp)
+        shareCable(dev);
         for (bool first = true;; first = false) runDrive(dev, first);
     }
     auto& dev = *new (g_device_mem) ata::Device(device0, device1.total_sectors ? &device1 : nullptr);
+    shareCable(dev);
     for (bool first = true;; first = false) runDrive(dev, first);  // again after a bus = auto switch
+}
+
+// Sharing the cable as device 1 beside a real device 0 (docs/cable-sharing.md):
+// ATA's reset handshake on DASP# and PDIAG#, from what core 1 counts (RESET#
+// releases, soft resets, our commands). From housekeeping, once a millisecond.
+static cable_handshake::Device1 g_handshake;
+static bool g_handshake_on = false;
+uint32_t g_handshake_ms = HANDSHAKE_NOT_STARTED;  // millis() at power-on's DASP#, for S
+
+static void serviceHandshake() {
+    static bool started = false;
+    static uint32_t resets = 0, soft = 0, starts = 0;
+    if (!started) {
+        if (!g_disk_chosen.load(std::memory_order_acquire)) return;
+        started = true;
+        g_handshake_on = g_external_unit == 0 && (g_share_self == 1 || g_device1_cdrom);
+        if (!g_handshake_on) return;
+        resets = g_reset_releases.load(std::memory_order_relaxed);
+        starts = g_command_starts.load(std::memory_order_relaxed);
+        g_handshake_ms = millis();
+        g_handshake.hardReset(g_handshake_ms);  // power-on (late, if the PC started first)
+    }
+    if (!g_handshake_on) return;
+    const uint32_t now = millis();
+    // Commands first, then resets: EXECUTE DEVICE DIAGNOSTIC counts as both,
+    // and must leave PDIAG# to come back.
+    const uint32_t now_starts = g_command_starts.load(std::memory_order_relaxed);
+    if (now_starts != starts) {
+        starts = now_starts;
+        g_handshake.command();
+    }
+    if (const std::atomic<uint32_t>* counter = g_soft_resets.load(std::memory_order_acquire)) {
+        const uint32_t now_soft = counter->load(std::memory_order_relaxed);
+        if (now_soft != soft) {
+            soft = now_soft;
+            g_handshake.softReset(now);
+        }
+    }
+    const uint32_t now_resets = g_reset_releases.load(std::memory_order_relaxed);
+    if (now_resets != resets) {
+        resets = now_resets;
+        g_handshake.hardReset(now);
+    }
+    g_handshake.tick(now);
+    board::setPdiag(g_handshake.pdiag());
 }
 
 // The BB48's LED as the drive's activity light, like a hard disk's: lit while
@@ -1124,7 +1282,8 @@ static void updateLed() {
     }
     g_busy = int32_t(off_ms - now) > 0;
     gpio_put(cfg::PIN_BOARD_LED, g_busy);
-    board::setActivity(g_busy);
+    // DASP#: the handshake's while it holds it (device 1 is here), else the light
+    board::setActivity(g_busy || (g_handshake_on && g_handshake.dasp()));
 }
 
 // Console `V`: the drive goes silent (core 1's stayAbsent) until the adapter,
@@ -1259,6 +1418,11 @@ CORE0_RAM static void serveFetches() {
     releaseHeld();
     ata::Fetch fetch;
     while (g_held_count < HELD_MAX && g_mailbox.takeRequest(fetch)) {
+        if (__builtin_expect(fetch.unit == atapi::CONTROL_UNIT, 0)) {  // the control program's, not a sector
+            const bool ok = bay_control::request(reinterpret_cast<uint8_t*>(fetch.buffer));
+            while (!g_mailbox.postResult(FetchResult{fetch.id, ok, 0})) {}
+            continue;
+        }
         uint64_t now = time_us_64();  // the command's time starts before the card's
         BlockSource* disk = fetch.unit ? g_device1_disk : g_disk;  // device 1's, or device 0's
         // A fetch moves `sectors` of them (one, or READ/WRITE MULTIPLE's block),
@@ -1337,6 +1501,13 @@ static void checkStuck() {
                   (unsigned long)(now - since_ms), (unsigned long)g_last_fetch.count, (unsigned long)g_last_fetch.id,
                   (unsigned long)g_last_fetch.lba, g_last_fetch.store ? "store" : "read", (int)g_last_fetch.ok,
                   (unsigned long)(now - g_last_fetch.at_ms), unsigned(g_mailbox.resultsWaiting()));
+    // What the host is looking at: DRQ with INTRQ low is an interrupt it missed;
+    // INTRQ high, one it hasn't taken or acknowledged.
+    if (ide_table::running())
+        Serial.printf("STUCK table status=%02x intrq=%d in=%d out=%d intrq_rises=%lu unacked=%lu busy_reads=%lu\n",
+                      g_table_status, (int)gpio_get(cfg::PIN_INTRQ), (int)ide_table::dataInActive(),
+                      (int)ide_table::dataOutActive(), (unsigned long)ide_table::intrqRises(),
+                      (unsigned long)g_table_unacked, (unsigned long)ide_table::busyStatusReads());
 }
 
 #endif
@@ -1403,6 +1574,7 @@ __attribute__((noinline)) static void housekeeping(uint32_t now_us) {
     printAutoBus();
     serveFetches();
     if (g_identify_check_until_ms && int32_t(g_identify_check_until_ms - millis()) <= 0) g_identify_check_until_ms = 0;
+    serviceHandshake();
     updateLed();
     serviceLoopback();
     serviceLinkRx();
@@ -1430,6 +1602,9 @@ __attribute__((noinline)) static void housekeeping(uint32_t now_us) {
     (void)now_us;
 #endif
     write_back_drive::service();  // write_back = on: a run of cached writes to the card, when it's time
+    audio_out::service();  // CD audio: a chunk from the card, or the test tone's next step
+    bay_control::service();  // a step of listing the card's discs, when the control program asks
+    host_settings::service();  // and a setting it changed
     psram::service();  // a chunk of the PSRAM test, when `Q` has it running
     handleConsole();
 }

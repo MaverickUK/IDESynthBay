@@ -19,7 +19,7 @@ The first board arrived on 11 Dec and runs branch `rev04-firmware` (0.35.3-dev.1
 | 2. The 44-pin header, 8. Molex and 44-pin power | none needed | not yet |
 | 9. IORDY's backup pull-up (R53) | none needed | not yet |
 | 7. PSRAM (GPIO 47) | set-up and pattern test (branch `psram`) | `psram=8192K`; the pattern test clean for an hour (870 passes) beside a card soak |
-| 6. CD audio (GPIO 44-45) | **none yet** | |
+| 6. CD audio (GPIO 44-45) | done (branch `cd-audio`, 0.37.0-dev.11 to dev.16) | on the Pentium 200 with an AWE32, in Windows 95: Monkey Island's music, the volume, and music during a file copy from the same disc |
 
 Through the JMicron on the Mac: slices 3-4 passed, multiword DMA's speeds as rev 0.3's (6.44 MB/s reads, 837 IOPS, 13.56 MB/s writes), and an hour's card soak over SDIO in high-speed mode: 0 wrong in 7.74 GB written and 11.67 GB read (CHANGELOG, 0.35.3-dev.1).
 
@@ -73,7 +73,7 @@ What ATA asks of two devices on one cable:
 
 The plan:
 - A setting, e.g. `share = on` (or `device = 0|1|csel`), with the default unchanged: answering for both devices is what every proven set-up uses.
-- **Firmware design first, in a document**, as [one-build-per-board.md](one-build-per-board.md) was: which bus programs can leave the other device's reads alone (`ide_bus` decides per access on core 1; early answers and the data lane answer in PIO before core 1 sees the Device register, so they may not be able to share at all; the register table neither), what it costs core 1 per access, and the handshake on core 0 or core 1.
+- **Firmware design first, in a document**, as [one-build-per-board.md](one-build-per-board.md) was (**written 13 Dec: [cable-sharing.md](cable-sharing.md)**; the data lane and early answers can share after all, the register table can't, and IORDY held at the other drive's chip selects is the main cost): which bus programs can leave the other device's reads alone (`ide_bus` decides per access on core 1; early answers and the data lane answer in PIO before core 1 sees the Device register, so they may not be able to share at all; the register table neither), what it costs core 1 per access, and the handshake on core 0 or core 1.
 - Simulation first (`pio_sim`, the host models), then the rig, then a retro PC with a real drive as device 0 and our CD-ROM as device 1, and the other way round.
 - **Done when:** the Evesham (or the Pentium 200) boots from its own disk with our CD-ROM as device 1 on the same cable, Doom runs from the CD, and the observer and `iordy_ignored` are clean; no change to speeds with sharing off.
 

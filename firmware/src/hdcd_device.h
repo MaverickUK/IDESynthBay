@@ -54,6 +54,21 @@ public:
     Device(const IdentifyInfo& disk0, const IdentifyInfo* disk1, const IdentifyInfo* cdrom, uint8_t cd_unit = 1);
     __attribute__((always_inline)) bool hasCdrom() const { return cd_on_; }
     uint8_t cdUnit() const { return cd_unit_; }  // 0 or 1, if hasCdrom()
+    // Sharing the cable with a real drive (docs/cable-sharing.md): the
+    // CD-ROM alone is ours, and the other device is a real drive. As device 1
+    // the disk's half never answers or runs anything. Before the device is used.
+    void setExternal() {
+        if (!cd_on_) return;
+        if (cd_unit_ == 1) hd_.setExternal(ata::Device::SELF_NONE);
+        cd_.setExternal();
+        external_ = true;
+        external_dev_ = cd_unit_ == 1 ? 0 : ata::DEV_DEV;
+    }
+    // The real drive is selected: core 1 drives nothing. From the Device
+    // register as the host last wrote it, which no busy device holds back.
+    __attribute__((always_inline)) bool externalSelected() const {
+        return external_ && (device_reg_ & ata::DEV_DEV) == external_dev_;
+    }
 
     // ---- Bus side (as ata::Device) ------------------------------------------
 
@@ -85,6 +100,17 @@ public:
             cd_.consumeDataWords(n);
         else
             hd_.consumeDataWords(n);
+    }
+
+    // A data-out block: the disk's sector, or the CD-ROM's command packet.
+    __attribute__((always_inline)) bool dataOutRemaining(uint16_t*& dest, uint16_t& left) {
+        return cdSelected() ? cd_.dataOutRemaining(dest, left) : hd_.dataOutRemaining(dest, left);
+    }
+    __attribute__((always_inline)) void consumeDataOut(uint16_t n) {
+        if (cdSelected())
+            cd_.consumeDataOut(n);
+        else
+            hd_.consumeDataOut(n);
     }
 
     // Both devices see every write; a Command write is run by the one selected
@@ -151,10 +177,11 @@ public:
 
     // ---- The CD-ROM's disc (atapi::Device's) ---------------------------------
 
-    bool discIdle() const { return cd_on_ && cd_.idle(); }
-    void changeDisc(uint32_t total_sectors) {
-        if (cd_on_) cd_.changeDisc(total_sectors);
+    __attribute__((always_inline)) bool discIdle() const { return cd_on_ && cd_.idle(); }
+    void changeDisc(uint32_t total_sectors, const CdTracks* tracks = nullptr) {
+        if (cd_on_) cd_.changeDisc(total_sectors, tracks);
     }
+    void setAudio(cd_audio::Link* audio, const CdTracks* tracks) { cd_.setAudio(audio, tracks); }
 
     // ---- The hard disk's alone ---------------------------------------------------
 
@@ -167,6 +194,9 @@ public:
     __attribute__((always_inline)) uint8_t status() const { return cdSelected() ? cd_.status() : hd_.status(); }
     __attribute__((always_inline)) uint8_t error() const { return cdSelected() ? cd_.error() : hd_.error(); }
     __attribute__((always_inline)) uint32_t commandsStarted() const { return hd_.commandsStarted() + cd_.commandsStarted(); }
+    // SRST released or EXECUTE DEVICE DIAGNOSTIC, for either device (as
+    // ata::Device::softResets).
+    const std::atomic<uint32_t>& softResets() const { return soft_resets_; }
     __attribute__((always_inline)) uint32_t commandsCompleted() const { return hd_.commandsCompleted() + cd_.commandsCompleted(); }
     // The command started last, by either device.
     const CommandInfo& lastCommand() const;
@@ -187,6 +217,12 @@ private:
     void resyncDevice();  // both devices told the Device register again, before a command
     bool cd_last_ = false;  // the CD-ROM started the latest command (else the disk)
     uint8_t device_reg_ = 0;     // the Device register as the host last wrote it (0 after a reset)
+    bool external_ = false;      // setExternal: the other device is a real drive
+    uint8_t external_dev_ = 0;   // its DEV bit
+    std::atomic<uint32_t> soft_resets_{0};  // softResets()
+    __attribute__((always_inline)) void noteSoftReset() {
+        soft_resets_.store(soft_resets_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    }
     uint8_t device_control_ = 0;  // Device Control, for SRST's release
     bool diag_queued_ = false;   // EXECUTE DEVICE DIAGNOSTIC queued: both then select device 0
     mutable CommandInfo last_{};
