@@ -43,7 +43,7 @@ Core 1 checks the signature and hands the command to core 0, showing BSY meanwhi
 
 The board is the PC's hard disk: a wrong setting can leave it unable to boot, with no way to undo it from Windows.
 
-- **Offered:** the disc at power-on (`cdrom`, only one that's on the card, or `tools`), CD volume (`cd_volume`, saved as the volume window closes), seek timing (`seek_timing`, at once). More once each has been judged safe.
+- **Offered:** the disc at power-on (`cdrom`, only one that's on the card, or `tools`), CD volume (`cd_volume`, saved as the volume window closes), seek timing (`seek_timing`, at once), and which drive flashes the disk light (`activity_light`, at once; since 0.37.0-dev.17). More once each has been judged safe.
 - **Never offered:** `device0`, `device1`, `register_table`, `dma`, `isa` and other bus settings. Those stay with the card in a computer, or the USB console.
 - The firmware enforces the list, not just the program (`drive_config::setFromHost`), and refuses a change if any other setting would come out different.
 - The file is replaced only by a whole new one that has been read back, so a power cut while saving can't lose it. With no `HDDSYNTH.INI`, or one it can't read, nothing is saved.

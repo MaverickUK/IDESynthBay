@@ -696,6 +696,8 @@ static bool saveHostSetting(const char* key, const char* value) {
     } else if (strcmp(key, "cd_volume") == 0) {
         g_config.cd_volume = uint8_t(atoi(value));
         if (cd_audio::Link* audio = audio_out::link()) audio->setMaster(drive_config::volumeLevel(g_config.cd_volume));
+    } else if (strcmp(key, "activity_light") == 0) {
+        drive_config::parseLight(value, g_config.activity_light);
     } else {
         seek_timing::Setting s;
         if (seek_timing::parseSetting(value, strlen(value), s)) setSeekTiming(s);
@@ -716,7 +718,8 @@ void host_settings::service() {
 host_settings::Report host_settings::report() {
     const char* drive = g_device0_cdrom ? g_config.device0 : g_config.device1;
     return Report{g_host_setting.saving, g_host_setting.result, g_config.cd_volume, strcasecmp(drive, "cdrom") == 0,
-                  g_saved_disc, seek_timing::settingName(g_config.seek_timing)};
+                  g_saved_disc, seek_timing::settingName(g_config.seek_timing),
+                  uint8_t(g_config.activity_light), uint8_t(g_device0_cdrom ? 0 : 1)};
 }
 
 // Console `E`: sets one setting in HDDSYNTH.INI from "key = value", keeping
@@ -753,7 +756,7 @@ void editConfig(const char* line) {
     }
     size_t n = drive_config::setKey(text, len, key, value, edited, drive_config::MAX_FILE);
     if (n == 0) {
-        Serial.printf("# E: '%s' isn't a setting (image, mode, dma, write_behind, write_back, write_back_psram, read_ahead, activity_link, seek_timing, isa, early_answers, iordy, register_table, sd_high_speed, geometry, cdrom, cd_volume), "
+        Serial.printf("# E: '%s' isn't a setting (image, mode, dma, write_behind, write_back, write_back_psram, read_ahead, activity_link, activity_light, seek_timing, isa, early_answers, iordy, register_table, sd_high_speed, geometry, cdrom, cd_volume), "
                       "or the file would be too long\n", key);
         return;
     }
@@ -827,6 +830,7 @@ void printConfig() {
                   drive_config::onOff(g_config.activity_link), drive_config::onOff(g_config.isa),
                   drive_config::onOff(g_config.early_answers), drive_config::onOff(g_config.iordy),
                   drive_config::onOff(g_config.register_table));
+    Serial.printf("CONFIG activity_light=%s\n", drive_config::lightName(g_config.activity_light));
     if (g_config.write_back)
         write_back_drive::printConfig();
     if (g_config.dma_auto && !g_bus_auto.load())

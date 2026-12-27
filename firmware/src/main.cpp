@@ -1268,8 +1268,44 @@ static void serviceHandshake() {
 // The BB48's LED as the drive's activity light, like a hard disk's: lit while
 // a command runs, and for at least LED_MIN_MS after any command starts. The
 // activity link sends the same busy flag, and PCB rev 0.4 lights the PC
-// case's disk light by DASP# with it.
+// case's disk light by DASP# with it. With `activity_light = primary` or
+// `secondary` only that device's commands light them (activity_light.h); the
+// link still sends both's.
 bool g_busy = false;
+
+// Each device's commands, read from core 1's device object: nothing for core 1
+// to do for it. The counts are whole words, so a read is never torn; one seen
+// a moment late shows a millisecond later. False before the first command,
+// when the object may not be made yet.
+static bool deviceCounts(activity_light::Counts& c) {
+    if (!g_command_starts.load(std::memory_order_acquire)) return false;
+    static uint32_t disk_seen = 0;
+    const ata::Device* disk;
+    if (g_device0_cdrom || g_device1_cdrom) {
+        const auto& dev = *std::launder(reinterpret_cast<const hdcd::Device*>(g_device_mem));
+        const uint8_t unit = dev.cdUnit();
+        c.starts[unit] = dev.cdrom().commandsStarted();
+        c.running[unit] = c.starts[unit] != dev.cdrom().commandsCompleted();
+        if (unit == 0) return true;  // it's alone
+        disk = &dev.disk();
+    } else {
+        disk = std::launder(reinterpret_cast<const ata::Device*>(g_device_mem));
+    }
+    // One counter for the disk and a second one as device 1: a start counts for
+    // the unit that made the latest. Sharing the cable as device 1, it's device 1.
+    static uint32_t disk_starts[2] = {0, 0};
+    const uint32_t started = disk->commandsStarted();
+    const uint8_t unit = disk->self() == 1 || disk->lastCommand().unit ? 1 : 0;
+    disk_starts[unit] += started - disk_seen;
+    disk_seen = started;
+    const bool running = started != disk->commandsCompleted();
+    for (uint8_t i = 0; i < 2; ++i) {
+        if (i == 1 && g_device1_cdrom) break;  // the CD-ROM's, above
+        c.starts[i] = disk_starts[i];
+        c.running[i] = running && i == unit;
+    }
+    return true;
+}
 
 static void updateLed() {
     static uint32_t seen = 0;
@@ -1281,9 +1317,13 @@ static void updateLed() {
         off_ms = now + cfg::LED_MIN_MS;
     }
     g_busy = int32_t(off_ms - now) > 0;
-    gpio_put(cfg::PIN_BOARD_LED, g_busy);
+    static activity_light::Light light;
+    activity_light::Counts counts;
+    if (deviceCounts(counts)) light.update(counts, now, cfg::LED_MIN_MS);
+    const bool lit = g_config.activity_light == activity_light::Setting::Both ? g_busy : light.lit(g_config.activity_light);
+    gpio_put(cfg::PIN_BOARD_LED, lit);
     // DASP#: the handshake's while it holds it (device 1 is here), else the light
-    board::setActivity(g_busy || (g_handshake_on && g_handshake.dasp()));
+    board::setActivity(lit || (g_handshake_on && g_handshake.dasp()));
 }
 
 // Console `V`: the drive goes silent (core 1's stayAbsent) until the adapter,

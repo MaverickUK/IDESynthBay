@@ -4,6 +4,17 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.17] - 2026-12-27 (branch `activity-light`)
+
+### Added
+- **`activity_light`** in `HDDSYNTH.INI`: `both` (the default, as before), `primary` or `secondary`, for whose commands light the board's LED and the PC case's disk light. With a hard disk and a CD-ROM, `primary` keeps the CD-ROM from flashing the hard disk's light. The activity link still reports both. Core 0 works it out from the device's own command counts, so core 1 does nothing more.
+- **In IDE Synth Bay 9x's settings:** *Disk light flashes for*, saved on the SD card and used at once. It's greyed out with older firmware.
+
+### Tested
+- **PCB rev 0.4's disk light on a PC** (DASP#, dev.16): the Packard Bell's case light flashes with the board's LED.
+- Native tests: 118,031 checks, 0 failures. Simulation: 605 passed. Core 1's layout is where it was, so no speed run is needed. All the program uses is in the DLLs from the Packard Bell's Windows 95.
+- **On the Packard Bell (Windows 95):** the new program installed from the tools disc over the old one, and its new list switches the light at once: with `primary` browsing the CD-ROM leaves it dark, with `secondary` the CD-ROM lights it and the hard disk doesn't.
+
 ## [0.37.0-dev.16] - 2026-12-27 (branch `cd-audio`)
 
 ### Added

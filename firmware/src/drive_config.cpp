@@ -196,6 +196,7 @@ void defaults(Config& out) {
     out.geometry = Geometry{};
     out.seek_timing = seek_timing::Setting{};
     out.cd_volume = 100;
+    out.activity_light = activity_light::Setting::Both;
     out.warning_count = 0;
 }
 
@@ -245,6 +246,14 @@ bool parsePercent(Span v, uint8_t& out) {
     return true;
 }
 
+const char* const LIGHT_NAMES[] = {"both", "primary", "secondary"};
+
+bool parseLightSpan(Span v, activity_light::Setting& out) {
+    for (size_t i = 0; i < sizeof LIGHT_NAMES / sizeof LIGHT_NAMES[0]; ++i)
+        if (equalsNoCase(v, LIGHT_NAMES[i])) return out = activity_light::Setting(i), true;
+    return false;
+}
+
 // auto, or C/H/S: cylinders 1-16383, heads 1-16, sectors 1-63 (IDENTIFY's limits).
 bool parseGeometry(Span v, Geometry& g) {
     if (equalsNoCase(v, "auto")) return g = Geometry{}, true;
@@ -271,11 +280,17 @@ bool parseGeometry(Span v, Geometry& g) {
 
 }  // namespace
 
+const char* lightName(activity_light::Setting s) { return LIGHT_NAMES[size_t(s)]; }
+bool parseLight(const char* value, activity_light::Setting& out) {
+    return parseLightSpan(Span{value, value + std::strlen(value)}, out);
+}
+
 bool isKey(const char* key) {
     Span k{key, key + std::strlen(key)};
     if (equalsNoCase(k, "device0") || equalsNoCase(k, "image") || equalsNoCase(k, "device1") ||
         equalsNoCase(k, "mode") || equalsNoCase(k, "seek_timing") || equalsNoCase(k, "geometry") ||
-        equalsNoCase(k, "cdrom") || equalsNoCase(k, "bus") || equalsNoCase(k, "cd_volume"))
+        equalsNoCase(k, "cdrom") || equalsNoCase(k, "bus") || equalsNoCase(k, "cd_volume") ||
+        equalsNoCase(k, "activity_light"))
         return true;
     for (const Switch& s : SWITCHES)
         if (equalsNoCase(k, s.key)) return true;
@@ -287,7 +302,7 @@ void parse(const char* text, size_t len, Config& out) {
     // `image` is device0's old name: device0 counts over it, whichever comes first.
     bool seen_device0 = false, seen_image = false, seen_device1 = false, seen_mode = false,
          seen_seek_timing = false, seen_geometry = false, seen_cdrom = false, seen_dma = false, seen_bus = false,
-         seen_cd_volume = false;
+         seen_cd_volume = false, seen_light = false;
     auto setDevice0 = [&](int n, const Line& l) {
         if (!validImageName(l.value)) {
             warn(out, "line %d: device0 '%.*s' isn't a file name in the root folder; ignored%s", n, l.value);
@@ -372,6 +387,11 @@ void parse(const char* text, size_t len, Config& out) {
             seen_cd_volume = true;
             if (!parsePercent(l.value, out.cd_volume))
                 warn(out, "line %d: cd_volume '%.*s' isn't 0 to 100; ignored%s", n, l.value);
+        } else if (equalsNoCase(l.key, "activity_light")) {
+            if (seen_light) warn(out, "line %d: '%.*s' is set again; this one counts%s", n, l.key);
+            seen_light = true;
+            if (!parseLightSpan(l.value, out.activity_light))
+                warn(out, "line %d: activity_light '%.*s' isn't both, primary or secondary; ignored%s", n, l.value);
         } else if (equalsNoCase(l.key, "geometry")) {
             if (seen_geometry) warn(out, "line %d: '%.*s' is set again; this one counts%s", n, l.key);
             seen_geometry = true;
@@ -486,9 +506,9 @@ size_t setKey(const char* text, size_t len, const char* key, const char* value, 
 
 size_t setFromHost(const char* text, size_t len, const char* key, const char* value, char* out, size_t size) {
     const bool cdrom = std::strcmp(key, "cdrom") == 0, seek = std::strcmp(key, "seek_timing") == 0,
-               volume = std::strcmp(key, "cd_volume") == 0;
+               volume = std::strcmp(key, "cd_volume") == 0, light = std::strcmp(key, "activity_light") == 0;
     const size_t value_len = std::strlen(value);
-    if ((!cdrom && !seek && !volume) || !value_len || value_len > MAX_NAME) return 0;
+    if ((!cdrom && !seek && !volume && !light) || !value_len || value_len > MAX_NAME) return 0;
     for (const char* p = value; *p; ++p)
         if (static_cast<unsigned char>(*p) < ' ' || *p == '"') return 0;
     if (cdrom && equalsNoCase(Span{value, value + value_len}, NO_IMAGE)) return 0;  // that's the test disc
@@ -503,11 +523,13 @@ size_t setFromHost(const char* text, size_t len, const char* key, const char* va
     parse(out, n, c[1]);
     seek_timing::Setting wanted_seek;
     uint8_t wanted_volume = 0;
+    activity_light::Setting wanted_light;
     if (cdrom && std::strcmp(after.cdrom, value) != 0) return 0;
     if (seek && (!seek_timing::parseSetting(value, value_len, wanted_seek) ||
                  std::strcmp(seek_timing::settingName(after.seek_timing), seek_timing::settingName(wanted_seek)) != 0))
         return 0;
     if (volume && (!parsePercent(Span{value, value + value_len}, wanted_volume) || after.cd_volume != wanted_volume)) return 0;
+    if (light && (!parseLight(value, wanted_light) || after.activity_light != wanted_light)) return 0;
     for (const Switch& s : SWITCHES)
         if (before.*s.field != after.*s.field) return 0;
     const bool same = std::strcmp(before.device0, after.device0) == 0 && std::strcmp(before.device1, after.device1) == 0 &&
@@ -517,7 +539,8 @@ size_t setFromHost(const char* text, size_t len, const char* key, const char* va
                       before.geometry.sectors_per_track == after.geometry.sectors_per_track &&
                       (seek || std::strcmp(seek_timing::settingName(before.seek_timing),
                                            seek_timing::settingName(after.seek_timing)) == 0) &&
-                      (volume || before.cd_volume == after.cd_volume);
+                      (volume || before.cd_volume == after.cd_volume) &&
+                      (light || before.activity_light == after.activity_light);
     return same ? n : 0;
 }
 

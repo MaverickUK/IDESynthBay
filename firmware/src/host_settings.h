@@ -19,6 +19,8 @@ struct Report {
     bool disc_counts;         // `cdrom` says which disc is in at power-on (device1 or device0 = cdrom)
     const char* disc;         // `cdrom`
     const char* seek_timing;
+    uint8_t activity_light;   // activity_light::Setting
+    uint8_t cd_unit;          // the CD-ROM drive is device 0 or 1
 };
 Report report();
 
