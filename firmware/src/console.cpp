@@ -474,6 +474,7 @@ static void printStats() {
     Serial.printf(" board=%s card_power_cycles=%lu card_off_ms=%u", board::name(), (unsigned long)sd_card::powerCycles(),
                   board::CARD_OFF_MS);
     psram::printStats();
+    audio_out::printStats();
     write_back_drive::printStats();
     Serial.printf(" bus_trace=%d seq=%lu rand=%lu activity=%s",
                   (int)g_trace_bus.load(), (unsigned long)g_activity.sequentialCommands(),
@@ -645,7 +646,7 @@ void handleConsole() {
                                "L activity link, U link loopback test, V drive gone/back, W write-behind, O observer full/spot checks, "
                                "H seek timing on/off, P then e/l/i/0 bus program (restarts), "
                                "M then a disc and Enter: the CD-ROM's disc (device0 or device1 = cdrom), "
-                               "x short test (cable unplugged), Q PSRAM test on/off (rev 0.4), a CD audio test tone on/off (rev 0.4), "
+                               "x short test (cable unplugged), Q PSRAM test on/off (rev 0.4), a CD audio test tone on/off, n play the disc's next audio track, N stop it (rev 0.4), "
                                "b reboot to bootloader");
 #endif
                 break;
@@ -654,6 +655,8 @@ void handleConsole() {
                 Serial.printf("MARK %lu\n", (unsigned long)time_us_32());
                 break;
             case 'a': audio_out::toggleTone(); break;  // rev 0.4's CD audio header: the test tone
+            case 'n': audio_out::playNext(); break;  // ...and the disc's next audio track, with no host needed
+            case 'N': audio_out::stopPlaying(); break;
             case 'Q': psram::toggleTest(); break;  // rev 0.4's PSRAM: the pattern test
             case 'x':
                 Serial.println("# SHORT TEST drives the bus pins. UNPLUG THE IDE CABLE from the BB48 first,");

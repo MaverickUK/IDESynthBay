@@ -1,7 +1,7 @@
 // CD images as a CUE sheet and its BIN (docs/atapi.md): the CD-ROM drive
 // serves the first track's data, if it is a data track, from the BIN's raw
-// frames. Audio tracks after it are left out (the drive has no audio out),
-// so a mixed-mode game's data works, without its music. Pure C++, host-tested.
+// frames, and plays the audio tracks after it (cd_audio.h; PCB rev 0.4).
+// Pure C++, host-tested.
 //
 //   FILE "GAME.BIN" BINARY
 //     TRACK 01 MODE1/2352
@@ -15,10 +15,11 @@
 #include <cstdint>
 
 #include "block_source.h"
+#include "cd_tracks.h"
 
 namespace cue_sheet {
 
-constexpr size_t MAX_TEXT = 1536;  // what is read of a sheet: track 1 and where track 2 starts are near its top
+constexpr size_t MAX_TEXT = 16384;  // what is read of a sheet: 99 tracks with titles fit
 constexpr size_t MAX_FILE_NAME = 64;
 constexpr uint32_t FRAME_BYTES = 2048;  // a data frame, as the drive serves it
 
@@ -45,6 +46,13 @@ bool isCueName(const char* name);
 // that isn't BINARY, a name too long. Track 1 ends where the next track in its
 // file starts (its first INDEX), else at the file's end.
 bool parse(const char* text, size_t len, Sheet& out);
+
+// The disc's tracks, for a sheet parse() took: up to CD_MAX_TRACKS into
+// `tracks`, whose `track` points at `list`. False, with `why`, if they can't
+// all be played from the one BIN (`file_bytes` long): tracks in files of
+// their own, a kind it doesn't know, times out of order.
+bool listTracks(const char* text, size_t len, uint64_t file_bytes, CdTrack list[CD_MAX_TRACKS], CdTracks& tracks,
+                const char*& why);
 
 // The data track's frames in a BIN of `file_bytes`.
 uint32_t frames(const Track& t, uint64_t file_bytes);

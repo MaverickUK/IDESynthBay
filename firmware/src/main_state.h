@@ -4,6 +4,8 @@
 // two only, after their other headers, which declare the types used here.
 #pragma once
 
+#include "cd_tracks.h"
+
 // ---- Every build ------------------------------------------------------------
 extern SpscRing<TraceEvent, cfg::TRACE_RING_EVENTS> g_trace;
 extern std::atomic<uint32_t> g_events;   // recorded by core 1
@@ -114,6 +116,9 @@ extern uint8_t g_share_self;
 extern std::atomic<uint32_t> g_disc_seq;
 extern std::atomic<uint32_t> g_disc_sectors;
 extern std::atomic<uint32_t> g_disc_done;
+// Its tracks, if it has audio ones the board can play (nullptr: data alone);
+// set before g_disk_chosen at boot, and with g_disc_sectors afterwards.
+extern std::atomic<const CdTracks*> g_disc_tracks;
 
 // What IDENTIFY says: the device's, and the bus observer's to check it by.
 __attribute__((always_inline)) static inline IdentifyInfo driveIdentity() {

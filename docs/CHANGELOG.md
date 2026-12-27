@@ -4,6 +4,23 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.12] - 2026-12-27 (branch `cd-audio`)
+
+### Added
+- **CD audio on PCB rev 0.4** (docs/atapi.md, CD audio): the CD-ROM lists a CUE sheet's audio tracks and plays them to the CD audio header. PLAY AUDIO(10), (12) and MSF, PAUSE/RESUME, STOP PLAY/SCAN, READ SUB-CHANNEL, and mode page 0Eh. Samples are read ahead from the card by core 0 and go through a filter to PWM. The tracks must share one BIN; other boards show the data track alone, as before.
+- Console `n` plays the disc's next audio track and `N` stops it, with no host needed; `s` has `audio...` fields.
+- The trace shows an unhandled packet's opcode (`?be`, not `?`).
+
+### Changed
+- A CUE sheet is read up to 16 KB (was 1.5 KB), from the heap.
+- With audio tracks, READ CAPACITY gives the whole disc's length, and reading an audio track as data fails with 64h.
+
+### Tested
+- Native tests: 116,288 checks, 0 failures. Simulation: 605 passed. On the Mac, the same code lists Monkey Island's 25 tracks, and 10 s of its track 2 come out as in the BIN (correlation 0.999, no gaps); noise up to 16 kHz is 72-78 dB below full scale (an ideal output, not the board's).
+- On PCB rev 0.4 with the PC off: tracks 2, 3 and 4 played for 10 s each (console `n`) with no gaps or read errors, the ring never under 61 of 64 KB once full. The interrupt takes at most 0.29 ms of each 2.9 (0.6 before the filter used the DSP instructions).
+- **On the Packard Bell (Windows 95, AWE32's CD IN), `MONKEY.CUE`:** Media Player's CD Audio plays, and jumps between tracks; it sounds fine. Tracks 2 to 5 logged: no gaps, read errors or `STUCK`. Windows also sent MODE SELECT (55h) five times, refused: the volume can't be set yet.
+- **Not yet tried:** music while the PC reads data from the same disc, and a game. **Owed:** as dev.8, the speed run and core 1's layout.
+
 ## [0.37.0-dev.11] - 2026-12-27 (branch `cd-audio`)
 
 ### Added

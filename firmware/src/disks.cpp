@@ -43,6 +43,7 @@
 #include <new>
 #include <type_traits>
 #include "block_source.h"
+#include "audio_out.h"
 #include "cue_sheet.h"
 #include "board.h"
 #include "bus_observer.h"
@@ -176,11 +177,46 @@ static char g_image_note[96] = "";            // why the configured image isn't
     return true;
 }
 
+// A disc's tracks, if the board can play audio and the BIN holds audio tracks:
+// on the heap while the disc is in. Dropped only when core 1 has none in its
+// drive (at boot, or once it has confirmed a disc change).
+static CdTracks g_tracks;
+static CdTrack* g_track_list = nullptr;
+
+static void dropTracks() {
+    g_disc_tracks.store(nullptr, std::memory_order_relaxed);
+    audio_out::setDisc(nullptr);
+    sd_card::closeAudio();
+    std::free(g_track_list);
+    g_track_list = nullptr;
+}
+
+static void loadTracks(const char* text, size_t len, uint64_t file_bytes, const char* bin) {
+    if (!audio_out::link()) return;  // no audio output: the data alone, as ever
+    g_track_list = static_cast<CdTrack*>(std::malloc(CD_MAX_TRACKS * sizeof(CdTrack)));
+    const char* why = "no memory";
+    if (g_track_list && cue_sheet::listTracks(text, len, file_bytes, g_track_list, g_tracks, why)) {
+        if (g_tracks.count == 1) {  // data alone
+            dropTracks();
+            return;
+        }
+        if (sd_card::openAudio(bin)) {
+            audio_out::setDisc(&g_tracks);
+            Serial.printf("# %u tracks, %lu frames in all\n", unsigned(g_tracks.count), (unsigned long)g_tracks.lead_out);
+            return;
+        }
+        why = "the BIN can't be opened again";
+    }
+    dropTracks();
+    Serial.printf("# no audio tracks: %s\n", why);
+}
+
 // A CD-ROM's disc from the card, read-only: an ISO as it is, or a CUE
 // sheet's data track from its BIN (cue_sheet.h). In device 0's image slot for
 // `device0 = cdrom`, device 1's for `device1 = cdrom` (never both: a CD-ROM
 // as device 0 has no device 1). nullptr if it can't be used, with why.
 static BlockSource* openCdDisc(const char* name, const char*& why, uint8_t unit) {
+    dropTracks();
     auto open = unit ? sd_card::openDevice1Image : sd_card::openImage;
     if (!cue_sheet::isCueName(name)) {
         ImageFile* file = open(name, Serial, true);
@@ -192,8 +228,15 @@ static BlockSource* openCdDisc(const char* name, const char*& why, uint8_t unit)
         if (!iso.sectors()) why = "empty";
         return iso.sectors() ? &iso : nullptr;
     }
-    static_assert(cue_sheet::MAX_TEXT <= scratch::SIZE);
-    char* const text = scratch::b;  // only until this returns: the sheet's fields are copied out
+    struct Text {  // the sheet, only until this returns: its fields are copied out
+        char* const p = static_cast<char*>(std::malloc(cue_sheet::MAX_TEXT));
+        ~Text() { std::free(p); }
+    } buffer;
+    char* const text = buffer.p;
+    if (!text) {
+        why = "no memory for the sheet";
+        return nullptr;
+    }
     size_t len = 0;
     bool truncated = false;
     if (!sd_card::readFileStart(name, text, cue_sheet::MAX_TEXT, len, truncated, why, Serial)) return nullptr;
@@ -224,6 +267,7 @@ static BlockSource* openCdDisc(const char* name, const char*& why, uint8_t unit)
     Serial.printf("# %s: %s, track 1 of %u%s (%lu-byte frames from byte %lu), %lu frames\n", name, sheet.file,
                   unsigned(sheet.tracks), truncated ? "+" : "", (unsigned long)sheet.track.stride, (unsigned long)sheet.track.data_offset,
                   (unsigned long)(raw.sectors() / atapi::SECTORS_PER_FRAME));
+    loadTracks(text, len, file->size(), sheet.file);
     return &raw;
 }
 
@@ -507,6 +551,7 @@ void chooseDisk() {
         g_bus_auto.store(false);  // a CD-ROM runs ide_bus: nothing to switch
     }
     g_disk_sectors.store(g_disk->sectors(), std::memory_order_relaxed);
+    g_disc_tracks.store(g_track_list ? &g_tracks : nullptr, std::memory_order_relaxed);
     g_disk_chosen.store(true, std::memory_order_release);  // after the mode and device 1: core 1 reads them
 }
 
@@ -516,6 +561,7 @@ static DiscStep g_disc_step = DiscStep::None;
 static char g_disc_next[drive_config::MAX_NAME + 1];
 
 static void requestDisc(uint32_t sectors) {
+    g_disc_tracks.store(sectors && g_track_list ? &g_tracks : nullptr, std::memory_order_relaxed);
     g_disc_sectors.store(sectors, std::memory_order_relaxed);
     g_disc_seq.fetch_add(1, std::memory_order_release);
 }
@@ -524,6 +570,7 @@ static void requestDisc(uint32_t sectors) {
 // generated test disc), or an ISO on the card, read-only. Returns its sectors,
 // 0 for none (or an ISO that can't be used, which it says why).
 static uint32_t openDisc(const char* name) {
+    dropTracks();
     const bool none = strcasecmp(name, "none") == 0, test = strcasecmp(name, "test") == 0;
     if (g_device0_cdrom) {
         g_test_disk = false;

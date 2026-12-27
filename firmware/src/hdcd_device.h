@@ -178,9 +178,10 @@ public:
     // ---- The CD-ROM's disc (atapi::Device's) ---------------------------------
 
     __attribute__((always_inline)) bool discIdle() const { return cd_on_ && cd_.idle(); }
-    void changeDisc(uint32_t total_sectors) {
-        if (cd_on_) cd_.changeDisc(total_sectors);
+    void changeDisc(uint32_t total_sectors, const CdTracks* tracks = nullptr) {
+        if (cd_on_) cd_.changeDisc(total_sectors, tracks);
     }
+    void setAudio(cd_audio::Link* audio, const CdTracks* tracks) { cd_.setAudio(audio, tracks); }
 
     // ---- The hard disk's alone ---------------------------------------------------
 

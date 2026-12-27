@@ -151,8 +151,15 @@ public:
                !receiving_packet_ && !fetch_pending_ && !data_ && !(status_ & ata::ST_BSY);
     }
     // Core 1, when idle(): the disc is now `total_sectors` long (0: none),
-    // which the host learns as a real drive tells it (mmc::discChanged).
-    void changeDisc(uint32_t total_sectors);
+    // with these tracks (nullptr: the data alone), which the host learns as a
+    // real drive tells it (mmc::discChanged).
+    void changeDisc(uint32_t total_sectors, const CdTracks* tracks = nullptr);
+    // Once, before the device is used: what plays its audio tracks, and the
+    // tracks of the disc it starts with.
+    void setAudio(cd_audio::Link* audio, const CdTracks* tracks) {
+        mmc_.audio = audio;
+        disc_.tracks = tracks;
+    }
 
     // ---- Not offered: standby -------------------------------------------------
 

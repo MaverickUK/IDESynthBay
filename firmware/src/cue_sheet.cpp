@@ -182,6 +182,112 @@ bool parse(const char* text, size_t len, Sheet& out) {
     return true;
 }
 
+bool listTracks(const char* text, size_t len, uint64_t file_bytes, CdTrack list[CD_MAX_TRACKS], CdTracks& tracks,
+                const char*& why) {
+    tracks = CdTracks();
+    const char* p = text;
+    const char* end = text + len;
+    if (len >= 3 && std::memcmp(p, "\xEF\xBB\xBF", 3) == 0) p += 3;
+
+    unsigned files = 0, count = 0;
+    bool placed = false, started = false;  // the track's first index in the file, and its INDEX 01
+    uint32_t file_frame = 0;               // its first index, in the file's frames
+    uint32_t origin = 0;                   // track 1's INDEX 01 there: the disc's frame 0
+    uint32_t gaps = 0, gap = 0;            // frames not in the file: before this track's, and its own
+    while (p < end) {
+        const char* eol = p;
+        while (eol < end && *eol != '\n' && *eol != '\r') ++eol;
+        Cursor c{p, eol};
+        p = eol;
+        while (p < end && (*p == '\n' || *p == '\r')) ++p;
+
+        char key[16];
+        if (!word(c, key, sizeof key)) continue;
+        if (same(key, "FILE")) {
+            if (++files > 1) {
+                why = "its tracks are in several files";
+                return false;
+            }
+        } else if (same(key, "TRACK")) {
+            char number[8], kind[16];
+            if (count && !started) {
+                why = "a track without INDEX 01";
+                return false;
+            }
+            if (count == CD_MAX_TRACKS || !word(c, number, sizeof number) || !word(c, kind, sizeof kind) ||
+                std::strtoul(number, nullptr, 10) != count + 1) {
+                why = "its tracks aren't numbered from 1";
+                return false;
+            }
+            CdTrack& t = list[count++];
+            t = CdTrack();
+            Track known;
+            t.audio = same(kind, "AUDIO");
+            if (!t.audio && !mode(kind, known)) {
+                why = "a track mode it doesn't know";
+                return false;
+            }
+            t.stride = uint16_t(t.audio ? CD_AUDIO_FRAME_BYTES : known.stride);
+            placed = started = false;
+        } else if (same(key, "PREGAP") || same(key, "POSTGAP")) {
+            char time[16];
+            uint32_t n = 0;
+            if (!word(c, time, sizeof time) || !msf(time, n)) {
+                why = "a gap it can't read";
+                return false;
+            }
+            if (count > 1 || same(key, "POSTGAP")) gap += n;  // before track 1 it's the lead-in's 2 s, not counted
+        } else if (same(key, "INDEX") && count) {
+            char number[8], time[16];
+            uint32_t at = 0;
+            if (!word(c, number, sizeof number) || !word(c, time, sizeof time) || !msf(time, at)) {
+                why = "an INDEX line it can't read";
+                return false;
+            }
+            const unsigned long index = std::strtoul(number, nullptr, 10);
+            CdTrack& t = list[count - 1];
+            if (index > 1 || (count == 1 && index == 0)) continue;
+            if (at < file_frame) {
+                why = "its times are out of order";
+                return false;
+            }
+            if (!placed) {
+                if (count == 1) {
+                    origin = at;
+                    t.offset = uint64_t(at) * t.stride;
+                } else {
+                    const CdTrack& before = list[count - 2];
+                    t.offset = before.offset + uint64_t(at - file_frame) * before.stride;
+                }
+                file_frame = at;
+                t.pregap = at - origin + gaps;
+                gaps += gap;
+                gap = 0;
+                t.stored = at - origin + gaps;
+                placed = true;
+            }
+            if (index == 1) {
+                t.start = at - origin + gaps;
+                started = true;
+            }
+        }
+    }
+    if (!count || !started) {
+        why = "a track without INDEX 01";
+        return false;
+    }
+    const CdTrack& last = list[count - 1];
+    const uint64_t left = file_bytes > last.offset ? (file_bytes - last.offset) / last.stride : 0;
+    if (last.stored + left <= last.start) {
+        why = "the BIN is shorter than its tracks";
+        return false;
+    }
+    tracks.count = uint8_t(count);
+    tracks.lead_out = uint32_t(last.stored + left);
+    tracks.track = list;
+    return true;
+}
+
 uint32_t frames(const Track& t, uint64_t file_bytes) {
     if (!t.stride) return 0;
     uint64_t in_file = file_bytes / t.stride;

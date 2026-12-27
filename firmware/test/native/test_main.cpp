@@ -468,6 +468,7 @@ void runTwoDrivesTests();
 void runCableHandshakeTests();
 void run_table_rules_tests();
 void run_audio_tone_tests();
+void run_cd_audio_tests();
 void runFolderDiskTests();
 void runMmcTests();
 void runAtapiDeviceTests();
@@ -518,6 +519,7 @@ int main() {
     runCableHandshakeTests();
     run_table_rules_tests();
     run_audio_tone_tests();
+    run_cd_audio_tests();
     runFolderDiskTests();
     runMmcTests();
     runAtapiDeviceTests();

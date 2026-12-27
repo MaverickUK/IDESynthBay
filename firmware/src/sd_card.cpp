@@ -171,6 +171,9 @@ static bool startCard() {
 // Device 1's open image (openDevice1Image), declared here because restarting
 // the card closes it too; it's reopened by name at its next read or write.
 static FsFile s_device1_image;
+// A CD's BIN opened a second time, for its audio (openAudio): the music's
+// place in it is kept apart from the data reads'.
+static FsFile s_audio;
 // Times the card was started again after it stopped answering, from any
 // path: device 0's reads (reattach), device 1's, or `S` and `M` finding it
 // silent. printCardChanges() prints a CARD line for each.
@@ -394,6 +397,7 @@ static bool reattach(uint32_t now) {
     // cached from before can reach it as the file is closed.
     s_image.close();
     s_device1_image.close();  // reopened by name at its next read (device1Attempt)
+    s_audio.close();          // likewise
     if (!startCard()) {
         s_watch.cameBackWithout("can't mount", now);
         return false;
@@ -437,7 +441,10 @@ struct SdCardOps {
     bool answers() { return cardAnswers(); }
     bool start() { return startCard(); }
     bool reattach(uint32_t now) { return ::sd_card::reattach(now); }
-    void closeDevice1() { s_device1_image.close(); }
+    void closeDevice1() {
+        s_device1_image.close();
+        s_audio.close();
+    }
     bool reopenDevice1();  // below, with device 1's image
     void countRestart() { ++s_restarts; }
 };
@@ -1053,6 +1060,32 @@ ImageFile* openDevice1Image(const char* name, Print& log, bool read_only) {
     s_device1_image_file.size_ = s_device1_image.fileSize();
     keepBorrowed(log);
     return &s_device1_image_file;
+}
+
+// The audio's card operations: device 1's, on its own file.
+static const char* s_audio_name = "";
+static uint64_t s_audio_size = 0;
+struct AudioCardOps : SdCardOps {
+    bool reopenDevice1() { return card_retry::reopen(s_audio, s_audio_name, O_RDONLY, s_audio_size); }
+};
+static AudioCardOps s_audio_ops;
+
+bool openAudio(const char* name) {
+    closeAudio();
+    if (!s_audio.open(name, O_RDONLY)) return false;
+    s_audio_name = name;
+    s_audio_size = s_audio.fileSize();
+    return true;
+}
+
+void closeAudio() {
+    s_audio.close();
+    s_audio_name = "";
+}
+
+bool readAudio(uint64_t offset, void* data, size_t bytes) {
+    return card_retry::device1Attempt(s_watch, s_audio_ops,
+                                      [&] { return s_audio.seekSet(offset) && s_audio.read(data, bytes) == int(bytes); });
 }
 
 // The folder served for device 1. Entries are found again by their index in

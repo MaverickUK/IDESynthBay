@@ -274,6 +274,7 @@ static bool dmarqWired() {
 std::atomic<uint32_t> g_disc_seq{0};
 std::atomic<uint32_t> g_disc_sectors{0};
 std::atomic<uint32_t> g_disc_done{0};
+std::atomic<const CdTracks*> g_disc_tracks{nullptr};
 
 #if CMD_PROFILE
 volatile uint32_t g_cmd_run_max = 0;   // cycles
@@ -865,7 +866,7 @@ __attribute__((always_inline)) static inline void runDriveT(Dev& dev, bool first
                 if constexpr (std::is_same_v<Dev, hdcd::Device>) {  // a disc change from the console, between commands
                     uint32_t seq = g_disc_seq.load(std::memory_order_acquire);
                     if (seq != g_disc_done.load(std::memory_order_relaxed) && dev.discIdle()) {
-                        dev.changeDisc(g_disc_sectors.load(std::memory_order_relaxed));
+                        dev.changeDisc(g_disc_sectors.load(std::memory_order_relaxed), g_disc_tracks.load(std::memory_order_relaxed));
                         g_disc_done.store(seq, std::memory_order_release);
                     }
                 }
@@ -1063,7 +1064,7 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
         if constexpr (std::is_same_v<Dev, hdcd::Device>) {  // a disc change from the console, between commands
             uint32_t seq = g_disc_seq.load(std::memory_order_acquire);
             if (seq != g_disc_done.load(std::memory_order_relaxed) && dev.discIdle()) {
-                dev.changeDisc(g_disc_sectors.load(std::memory_order_relaxed));
+                dev.changeDisc(g_disc_sectors.load(std::memory_order_relaxed), g_disc_tracks.load(std::memory_order_relaxed));
                 g_disc_done.store(seq, std::memory_order_release);
             }
         }
@@ -1166,7 +1167,15 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
     }
 }
 CORE1_RAM_TABLE __attribute__((noinline)) static void runTable(ata::Device& dev) { runTableT(dev); }
-CORE1_RAM_TABLE __attribute__((noinline)) static void runTable(hdcd::Device& dev) { runTableT(dev); }
+// The CD-ROM's audio (cd_audio.h), on a board that can play it: once, before
+// the loop, in flash (one of check_core1_ram.py's one-offs).
+__attribute__((noinline)) static void attachAudio(hdcd::Device& dev) {
+    dev.setAudio(audio_out::link(), g_disc_tracks.load(std::memory_order_relaxed));
+}
+CORE1_RAM_TABLE __attribute__((noinline)) static void runTable(hdcd::Device& dev) {
+    attachAudio(dev);
+    runTableT(dev);
+}
 
 // The device, constructed by loop1 in storage both kinds share, so RAM holds
 // only the one that runs.
@@ -1182,6 +1191,7 @@ __attribute__((noinline)) static void shareCable(ata::Device& dev) {
     g_soft_resets.store(&dev.softResets(), std::memory_order_release);
 }
 __attribute__((noinline)) static void shareCable(hdcd::Device& dev) {
+    attachAudio(dev);
     if (g_external_unit != EXTERNAL_NONE) dev.setExternal();
     g_soft_resets.store(&dev.softResets(), std::memory_order_release);
 }
@@ -1585,7 +1595,7 @@ __attribute__((noinline)) static void housekeeping(uint32_t now_us) {
     (void)now_us;
 #endif
     write_back_drive::service();  // write_back = on: a run of cached writes to the card, when it's time
-    audio_out::service();  // the CD audio test tone, when `a` has it playing
+    audio_out::service();  // CD audio: a chunk from the card, or the test tone's next step
     psram::service();  // a chunk of the PSRAM test, when `Q` has it running
     handleConsole();
 }

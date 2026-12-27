@@ -460,9 +460,10 @@ CORE1_RAM_CD void Device::deliverSector(bool ok) {
 
 // ---- Changing the disc ------------------------------------------------------------
 
-CORE1_RAM_CD void Device::changeDisc(uint32_t total_sectors) {
+CORE1_RAM_CD void Device::changeDisc(uint32_t total_sectors, const CdTracks* tracks) {
     info_.total_sectors = total_sectors;
     disc_.frames = total_sectors / SECTORS_PER_FRAME;
+    disc_.tracks = tracks;
     mmc::discChanged(mmc_, disc_);
 }
 
