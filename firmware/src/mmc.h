@@ -58,7 +58,11 @@ constexpr uint8_t BAY_LIST = 3;     // in: 512 bytes, the discs from number (byt
 constexpr uint8_t BAY_REFRESH = 4;  // reads the card's folder again; the list says when it's in
 constexpr uint8_t BAY_DISC = 5;     // out: a disc's name from the list, "tools" or "none"
 constexpr uint8_t BAY_VOLUME = 6;   // the master volume, byte 5
+constexpr uint8_t BAY_SETTINGS = 7; // in: BAY_SETTINGS_BYTES (bay_control.cpp)
+constexpr uint8_t BAY_SET = 8;      // out: "key=value", saved to HDDSYNTH.INI (drive_config::setFromHost)
 constexpr uint16_t BAY_STATUS_BYTES = 128;
+constexpr uint16_t BAY_SETTINGS_BYTES = 128;
+constexpr uint16_t BAY_SET_BYTES = 80;
 constexpr uint16_t BAY_LIST_BYTES = 512;
 constexpr uint8_t BAY_PROTOCOL = 1;
 

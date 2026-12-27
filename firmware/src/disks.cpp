@@ -46,6 +46,7 @@
 #include "audio_out.h"
 #include "cue_sheet.h"
 #include "disc_change.h"
+#include "host_settings.h"
 #include "tools_disc.h"
 #include "board.h"
 #include "bus_observer.h"
@@ -156,6 +157,9 @@ static void useTestDisk() {
 // HDDSYNTH.INI (drive_config.h) as read at boot, and what came of it. Boot
 // messages go out before USB serial is connected, so console `S` shows them.
 drive_config::Config g_config;
+// `cdrom` as HDDSYNTH.INI has it now: g_config's stays what the drive started
+// with, as the disc's name points into it.
+static char g_saved_disc[drive_config::MAX_NAME + 1];
 static drive_config::Sharing g_sharing;  // chooseDisk: sharing the cable with a real drive
 const char* g_config_state = "none";  // "none", "present" or "truncated"
 const char* g_image_name = "-";        // the image being served
@@ -418,6 +422,8 @@ void chooseDisk() {
         drive_config::parse(text, len, g_config);
         g_config_state = truncated ? "truncated" : "present";
     }
+    std::snprintf(g_saved_disc, sizeof g_saved_disc, "%s", g_config.cdrom);
+    if (cd_audio::Link* audio = audio_out::link()) audio->setMaster(drive_config::volumeLevel(g_config.cd_volume));
     sd_card::setHighSpeed(g_config.sd_high_speed);  // before the image opens, so it's read at the new speed
     // Sharing the cable with a real drive: our disk named as device0 from here.
     g_sharing = drive_config::share(g_config);
@@ -659,6 +665,60 @@ void serviceDiscChange() {
     g_disc_step = DiscStep::None;
 }
 
+// ---- host_settings ----
+
+static struct {
+    bool saving = false;
+    uint8_t result = 0;
+    char key[16], value[drive_config::MAX_NAME + 1];
+} g_host_setting;
+
+bool host_settings::start(const char* key, const char* value) {
+    if (g_host_setting.saving || strlen(key) >= sizeof g_host_setting.key || strlen(value) >= sizeof g_host_setting.value)
+        return false;
+    std::snprintf(g_host_setting.key, sizeof g_host_setting.key, "%s", key);
+    std::snprintf(g_host_setting.value, sizeof g_host_setting.value, "%s", value);
+    g_host_setting.saving = true;
+    return true;
+}
+
+static bool saveHostSetting(const char* key, const char* value) {
+    char* const text = scratch::a;
+    char* const edited = scratch::b;
+    size_t len = 0;
+    bool truncated = false;
+    // Never without the file: a new one of defaults could name another disk
+    if (!sd_card::readConfig(text, drive_config::MAX_FILE, len, truncated, Serial) || truncated) return false;
+    const size_t n = drive_config::setFromHost(text, len, key, value, edited, drive_config::MAX_FILE);
+    if (!n || !sd_card::writeConfig(edited, n, Serial)) return false;
+    if (strcmp(key, "cdrom") == 0) {
+        std::snprintf(g_saved_disc, sizeof g_saved_disc, "%s", value);
+    } else if (strcmp(key, "cd_volume") == 0) {
+        g_config.cd_volume = uint8_t(atoi(value));
+        if (cd_audio::Link* audio = audio_out::link()) audio->setMaster(drive_config::volumeLevel(g_config.cd_volume));
+    } else {
+        seek_timing::Setting s;
+        if (seek_timing::parseSetting(value, strlen(value), s)) setSeekTiming(s);
+    }
+    return true;
+}
+
+void host_settings::service() {
+    if (!g_host_setting.saving) return;
+    const uint32_t began = millis();
+    const bool ok = saveHostSetting(g_host_setting.key, g_host_setting.value);
+    Serial.printf("# SETTING from the host: %s = %s, %s, %lu ms\n", g_host_setting.key, g_host_setting.value,
+                  ok ? "saved" : "not saved", (unsigned long)(millis() - began));
+    g_host_setting.result = ok ? 1 : 2;
+    g_host_setting.saving = false;
+}
+
+host_settings::Report host_settings::report() {
+    const char* drive = g_device0_cdrom ? g_config.device0 : g_config.device1;
+    return Report{g_host_setting.saving, g_host_setting.result, g_config.cd_volume, strcasecmp(drive, "cdrom") == 0,
+                  g_saved_disc, seek_timing::settingName(g_config.seek_timing)};
+}
+
 // Console `E`: sets one setting in HDDSYNTH.INI from "key = value", keeping
 // the rest of the file and its comments (the defaults if there is no file).
 void editConfig(const char* line) {
@@ -693,7 +753,7 @@ void editConfig(const char* line) {
     }
     size_t n = drive_config::setKey(text, len, key, value, edited, drive_config::MAX_FILE);
     if (n == 0) {
-        Serial.printf("# E: '%s' isn't a setting (image, mode, dma, write_behind, write_back, write_back_psram, read_ahead, activity_link, seek_timing, isa, early_answers, iordy, register_table, sd_high_speed, geometry), "
+        Serial.printf("# E: '%s' isn't a setting (image, mode, dma, write_behind, write_back, write_back_psram, read_ahead, activity_link, seek_timing, isa, early_answers, iordy, register_table, sd_high_speed, geometry, cdrom, cd_volume), "
                       "or the file would be too long\n", key);
         return;
     }

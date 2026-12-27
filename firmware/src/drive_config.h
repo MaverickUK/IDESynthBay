@@ -26,6 +26,7 @@
 //   geometry = auto        # from the image's partition table, else 16 x 63; or C/H/S, e.g. 756/13/51
 //   cdrom = HDDSYNTH.ISO   # the CD-ROM drive's disc (device0 or device1 = cdrom): an ISO or a CUE
 //                          # sheet; none: the test disc
+//   cd_volume = 100        # how loud that disc's music plays, 0 to 100
 //
 // A missing file, or a missing key, means the default. A mistake (an unknown
 // key, a bad value, a key given twice) is reported and skipped: the drive
@@ -169,6 +170,7 @@ struct Config {
     // BIOS's auto-detect then picks it up); 0 cylinders: auto (16 x 63).
     Geometry geometry{};
     ::seek_timing::Setting seek_timing;  // off by default
+    uint8_t cd_volume = 100;             // 0-100, volumeLevel()
     char warnings[MAX_WARNINGS][MAX_WARNING];
     size_t warning_count = 0;  // may exceed MAX_WARNINGS: only the first ones are kept
 };
@@ -227,6 +229,17 @@ Sharing share(Config& c);
 // round, and a line using it is rewritten with the new name. Returns the
 // new length, or 0 if `out` is too small or `key` is not a known key (isKey).
 size_t setKey(const char* text, size_t len, const char* key, const char* value, char* out, size_t size);
+
+// setKey() for the control program in Windows (docs/windows-control.md). The
+// drive may be the PC's only disk, so a wrong setting could stop it starting:
+// only `cdrom` (not `none`), `seek_timing` and `cd_volume` are taken, only a
+// value the drive will read back as given, and only if every other setting
+// comes out of the new text as it did of the old. 0: refused.
+size_t setFromHost(const char* text, size_t len, const char* key, const char* value, char* out, size_t size);
+
+// `cd_volume` as cd_audio::Link's master volume, 0-255: squared, which is
+// nearer to how loud it sounds. windows/synthbay.c has the same.
+inline uint8_t volumeLevel(unsigned percent) { return uint8_t((percent * percent * 255 + 5000) / 10000); }
 
 // The file a `C` console command creates: the defaults, commented.
 const char* defaultFile();

@@ -156,6 +156,20 @@ TEST(bay_commands_reach_core_0) {
         h.dev.runQueuedCommand();
         CHECK_EQ(h.dev.sense().key, mmc::KEY_UNIT_ATTENTION);
         h.status();
+        // The settings, and one to save
+        h.answer = true;
+        h.start(mmc::BAY_SETTINGS, 0, 128);
+        h.core0();
+        CHECK_EQ(h.readAll().size(), 128u);
+        h.start(mmc::BAY_SET, 0, 14);
+        for (const char* t = "cd_volume=70\0"; h.status() & ata::ST_DRQ; t += 2)
+            h.dev.write(Reg::Data, uint16_t(uint8_t(t[0]) | uint8_t(t[1]) << 8));
+        h.dev.runQueuedCommand();
+        h.core0();
+        CHECK_EQ(h.status(), ata::ST_DRDY);
+        CHECK_STR(reinterpret_cast<char*>(&h.asked[16]), "cd_volume=70");
+        h.start(mmc::BAY_SET, 0, 82);  // too long
+        CHECK(h.status() & ata::ST_ERR);
         // Refused at once: too long a name, none, an unknown function
         for (uint16_t n : {0, 65}) {
             h.start(mmc::BAY_DISC, 0, n);

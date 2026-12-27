@@ -161,6 +161,7 @@ void serviceLinkRx();
 void serviceLoopback();
 void printSeekConfig();  // console `S`'s seek timing lines
 const SeekModel* seekModel(uint32_t now_ms);
+void setSeekTiming(const seek_timing::Setting& setting);  // from now on
 void postHeadTarget(uint32_t lba, uint32_t sectors, activity_link::Op op, uint64_t at_us);
 
 // Console `J`, `T` and `P`: what to serve, and the bus program, after the

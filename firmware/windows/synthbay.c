@@ -1,5 +1,6 @@
-/* ISBTRAY: controls IDE Synth Bay from Windows 95's system tray: changes the
-   CD, sets the CD music's volume, shows what the drive is doing. Its commands
+/* IDE Synth Bay 9x: controls the drive from the system tray of Windows 95 and
+   98: changes the CD, sets the CD music's volume and the drive's settings,
+   shows what it is doing. Its commands
    go to the CD-ROM drive through ASPI (docs/windows-control.md). It asks the
    drive nothing while its menu and windows are closed.
 
@@ -10,34 +11,40 @@
 #include <commctrl.h>
 #include <shellapi.h>
 
-#define NAME "IDE Synth Bay"
+#define NAME "IDE Synth Bay 9x"
+#define FILE_NAME "SYNTHBAY.EXE"
+#define OLD_NAME "IDE Synth Bay" /* its first version, ISBTRAY.EXE: install() replaces it */
+#define OLD_FILE_NAME "ISBTRAY.EXE"
 #define CLASS "IDESynthBayTray"
 #define VOLUME_CLASS "IDESynthBayVolume"
+#define SETTINGS_CLASS "IDESynthBaySettings"
 #define RUN_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-#define OUR_KEY "Software\\IDE Synth Bay"
+#define OLD_KEY "Software\\IDE Synth Bay" /* where that version kept the volume */
 
 /* The firmware's functions and answers: src/mmc.h, src/bay_control.cpp, src/disc_list.h */
-enum { HELLO = 0, STATUS = 2, LIST = 3, REFRESH = 4, DISC = 5, VOLUME = 6 };
+enum { HELLO = 0, STATUS = 2, LIST = 3, REFRESH = 4, DISC = 5, VOLUME = 6, SETTINGS = 7, SET = 8 };
 enum { READING = 1, READY = 2 };
-enum { STATUS_BYTES = 128, LIST_BYTES = 512, NAME_BYTES = 66, MAX_DISCS = 256, PROTOCOL = 1 };
+enum { STATUS_BYTES = 128, LIST_BYTES = 512, SETTINGS_BYTES = 128, SET_BYTES = 80, NAME_BYTES = 66, MAX_DISCS = 256, PROTOCOL = 1 };
 #define S_DISC ((const char *)status + 16)
 #define S_NOTE ((const char *)status + 84)
+#define SET_DISC ((const char *)settings + 16)
+#define SET_SPEED ((const char *)settings + 84)
 
 enum { WM_TRAY = WM_APP + 1 };
 enum { TIMER_CHANGE = 1, TIMER_ICON = 2 };
-enum { ID_EJECT = 1, ID_TOOLS, ID_VOLUME, ID_STATUS, ID_STARTUP, ID_EXIT, ID_DISCS = 1000 };
+enum { ID_EJECT = 1, ID_TOOLS, ID_VOLUME, ID_SETTINGS, ID_STATUS, ID_STARTUP, ID_EXIT, ID_DISCS = 1000 };
 
 static HINSTANCE instance;
-static HWND window, volume_window, slider;
+static HWND window, volume_window, slider, settings_window, disc_box, speed_box;
 static HICON icon;
 static UINT taskbar_created;
 static BOOL connected, busy;
 static int changing; /* half seconds left to wait for a disc change */
 static Drive drive;
-static BYTE hello[33], status[STATUS_BYTES + 1], page[LIST_BYTES];
+static BYTE hello[33], status[STATUS_BYTES + 1], settings[SETTINGS_BYTES + 1], page[LIST_BYTES];
 static char discs[MAX_DISCS][NAME_BYTES];
 static char wanted[NAME_BYTES];
-static int disc_count, last_level = -1;
+static int disc_count, last_level;
 static const char *problem;
 
 static void say(const char *text, UINT kind) {
@@ -109,6 +116,25 @@ static BOOL get_discs(void) {
     return TRUE;
 }
 
+static BOOL get_settings(void) {
+    memset(settings, 0, sizeof settings);
+    return command(SETTINGS, 0, 0, ASPI_IN, settings, SETTINGS_BYTES);
+}
+
+/* Saves one setting on the SD card, and waits until it is. */
+static BOOL save_setting(const char *key, const char *value) {
+    static char line[SET_BYTES + 60];
+    memset(line, 0, sizeof line);
+    int n = wsprintfA(line, "%s=%s", key, value);
+    if (n > SET_BYTES || !command(SET, 0, 0, ASPI_OUT, line, (WORD)((n + 1) & ~1))) return FALSE;
+    for (int i = 0; i < 100; ++i) {
+        if (!get_settings()) return FALSE;
+        if (!settings[0]) return settings[1] == 1;
+        Sleep(50);
+    }
+    return FALSE;
+}
+
 /* ---- The registry ---- */
 
 static BOOL starts_with_windows(void) {
@@ -131,28 +157,10 @@ static void start_with_windows(const char *path) { /* NULL: don't */
     RegCloseKey(k);
 }
 
-/* The volume last chosen, 0-255: the drive starts at full after a power cut. -1: none. */
-static int saved_level(void) {
-    HKEY k;
-    DWORD v = 0, n = sizeof v, type = 0;
-    BOOL ok = FALSE;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, OUR_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS) {
-        ok = RegQueryValueExA(k, "Volume", NULL, &type, (BYTE *)&v, &n) == ERROR_SUCCESS && type == REG_DWORD;
-        RegCloseKey(k);
-    }
-    return ok && v <= 255 ? (int)v : -1;
-}
-
-static void save_level(DWORD v) {
-    HKEY k;
-    if (RegCreateKeyExA(HKEY_CURRENT_USER, OUR_KEY, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS) return;
-    RegSetValueExA(k, "Volume", 0, REG_DWORD, (const BYTE *)&v, sizeof v);
-    RegCloseKey(k);
-}
-
 /* ---- The volume window ---- */
 
-/* The slider's 0-100 as a level of 0-255, squared: nearer to how loud it sounds */
+/* The slider's 0-100 as a level of 0-255, squared: nearer to how loud it
+   sounds (drive_config::volumeLevel) */
 static int level_at(int pos) { return (pos * pos * 255 + 5000) / 10000; }
 
 static int position_of(int level) {
@@ -174,10 +182,19 @@ static LRESULT CALLBACK volume_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         case WM_COMMAND:
             if (LOWORD(wp) == IDCANCEL || LOWORD(wp) == IDOK) DestroyWindow(w);
             return 0;
-        case WM_DESTROY:
-            if (last_level >= 0) save_level((DWORD)last_level);
+        case WM_DESTROY: {
+            /* Saved once, as the window closes: it's then the volume at power-on too */
+            char value[8];
+            int pos = (int)SendMessageA(slider, TBM_GETPOS, 0, 0);
             volume_window = NULL;
+            if (get_settings() && settings[2] != pos) {
+                wsprintfA(value, "%d", pos);
+                if (!save_setting("cd_volume", value))
+                    say("The volume is set, but couldn't be saved on the SD card: it lasts until the power goes off.",
+                        MB_ICONEXCLAMATION);
+            }
             return 0;
+        }
     }
     return DefWindowProcA(w, m, wp, lp);
 }
@@ -211,6 +228,114 @@ static void show_volume(void) {
     ShowWindow(volume_window, SW_SHOW);
     SetForegroundWindow(volume_window);
     SetFocus(slider);
+}
+
+/* ---- The settings window ---- */
+
+static const struct {
+    const char *value, *text;
+} speeds[] = {
+    {"off", "As fast as it can"},
+    {"stepper85", "Like a 1985 stepper drive (slowest)"},
+    {"voice91", "Like a 1991 drive"},
+    {"voice97", "Like a 1997 drive"},
+    {"fdb05", "Like a 2005 drive"},
+    {"synth", "Like the drive the IDE Synth is playing"},
+};
+enum { SPEEDS = sizeof speeds / sizeof speeds[0] };
+static int disc_was, speed_was;
+
+static HWND control(const char *class, const char *text, DWORD style, int x, int y, int cx, int cy, int id) {
+    HWND w = CreateWindowExA(lstrcmpiA(class, "COMBOBOX") ? 0 : WS_EX_CLIENTEDGE, class, text, WS_CHILD | WS_VISIBLE | style, x,
+                             y, cx, cy, settings_window, (HMENU)(INT_PTR)id, instance, NULL);
+    SendMessageA(w, WM_SETFONT, (WPARAM)GetStockObject(ANSI_VAR_FONT), 0);
+    return w;
+}
+
+static void save_settings(void) {
+    char name[NAME_BYTES];
+    int disc = (int)SendMessageA(disc_box, CB_GETCURSEL, 0, 0), speed = (int)SendMessageA(speed_box, CB_GETCURSEL, 0, 0);
+    const char *failed = NULL;
+    HCURSOR before = SetCursor(LoadCursorA(NULL, (LPCSTR)IDC_WAIT));
+    if (speed >= 0 && speed != speed_was && !save_setting("seek_timing", speeds[speed].value)) failed = "The hard disk's speed";
+    /* By its place in the list: the discs, then the tools disc, then one that's not on the card */
+    if (disc >= 0 && disc != disc_was && disc <= disc_count) {
+        lstrcpyA(name, disc < disc_count ? discs[disc] : "tools");
+        if (!save_setting("cdrom", name)) failed = failed ? "Neither setting" : "The disc at power-on";
+    }
+    SetCursor(before);
+    DestroyWindow(settings_window);
+    if (failed) {
+        char s[200];
+        wsprintfA(s, "%s couldn't be saved on the SD card. Nothing else on it has changed.", failed);
+        say(s, MB_ICONEXCLAMATION);
+    }
+}
+
+static LRESULT CALLBACK settings_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+        case WM_SETFOCUS:
+            SetFocus(speed_box);
+            return 0;
+        case WM_COMMAND:
+            if (LOWORD(wp) == IDOK) save_settings();
+            if (LOWORD(wp) == IDCANCEL) DestroyWindow(w);
+            return 0;
+        case WM_DESTROY:
+            settings_window = NULL;
+            return 0;
+    }
+    return DefWindowProcA(w, m, wp, lp);
+}
+
+static void show_settings(void) {
+    if (settings_window) {
+        SetForegroundWindow(settings_window);
+        return;
+    }
+    if (!get_settings()) {
+        say("The drive's settings can't be read.", MB_ICONEXCLAMATION);
+        return;
+    }
+    RECT r = {0, 0, 330, 196};
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    AdjustWindowRect(&r, style, FALSE);
+    int cx = r.right - r.left, cy = r.bottom - r.top;
+    settings_window = CreateWindowExA(0, SETTINGS_CLASS, NAME " settings", style, (GetSystemMetrics(SM_CXSCREEN) - cx) / 2,
+                                      (GetSystemMetrics(SM_CYSCREEN) - cy) / 2, cx, cy, NULL, NULL, instance, NULL);
+    if (!settings_window) return;
+    DWORD box = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST;
+    control("STATIC", "&Hard disk speed (from now on):", 0, 12, 12, 306, 16, 0);
+    speed_box = control("COMBOBOX", "", box, 12, 30, 306, 160, 100);
+    control("STATIC", "&Disc in the CD-ROM drive when the PC is switched on:", 0, 12, 66, 306, 16, 0);
+    disc_box = control("COMBOBOX", "", box, 12, 84, 306, 200, 101);
+    control("STATIC", "Saved on the SD card. The CD music's volume is saved when you close its own window.", 0, 12, 118, 306, 32, 0);
+    control("BUTTON", "OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 154, 160, 78, 24, IDOK);
+    control("BUTTON", "Cancel", WS_TABSTOP, 240, 160, 78, 24, IDCANCEL);
+
+    speed_was = disc_was = -1;
+    for (int i = 0; i < SPEEDS; ++i) {
+        SendMessageA(speed_box, CB_ADDSTRING, 0, (LPARAM)speeds[i].text);
+        if (lstrcmpiA(speeds[i].value, SET_SPEED) == 0) speed_was = i;
+    }
+    for (int i = 0; i < disc_count; ++i) {
+        SendMessageA(disc_box, CB_ADDSTRING, 0, (LPARAM)discs[i]);
+        if (lstrcmpiA(discs[i], SET_DISC) == 0) disc_was = i;
+    }
+    SendMessageA(disc_box, CB_ADDSTRING, 0, (LPARAM) "Tools disc (built in)");
+    if (lstrcmpiA(SET_DISC, "tools") == 0) disc_was = disc_count;
+    if (disc_was < 0) {
+        char s[NAME_BYTES + 40];
+        wsprintfA(s, lstrcmpiA(SET_DISC, "none") ? "%s (not on the SD card)" : "Test disc (built in)", SET_DISC);
+        SendMessageA(disc_box, CB_ADDSTRING, 0, (LPARAM)s);
+        disc_was = disc_count + 1;
+    }
+    SendMessageA(speed_box, CB_SETCURSEL, (WPARAM)speed_was, 0);
+    SendMessageA(disc_box, CB_SETCURSEL, (WPARAM)disc_was, 0);
+    EnableWindow(disc_box, settings[3]); /* off: HDDSYNTH.INI's device1 names the disc itself */
+    ShowWindow(settings_window, SW_SHOW);
+    SetForegroundWindow(settings_window);
+    SetFocus(speed_box);
 }
 
 /* ---- The tray icon and its menu ---- */
@@ -317,6 +442,7 @@ static void show_menu(void) {
         AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
         AppendMenuA(menu, MF_STRING | (S_DISC[0] ? off : MF_GRAYED), ID_EJECT, "&Eject");
         AppendMenuA(menu, MF_STRING | (status[4] ? 0 : MF_GRAYED), ID_VOLUME, "CD music &volume...");
+        AppendMenuA(menu, MF_STRING, ID_SETTINGS, "Se&ttings...");
         AppendMenuA(menu, MF_STRING, ID_STATUS, "&Status...");
     } else {
         AppendMenuA(menu, MF_STRING | MF_GRAYED, 0, problem);
@@ -340,6 +466,8 @@ static void show_menu(void) {
         change_disc("none");
     } else if (id == ID_VOLUME) {
         show_volume();
+    } else if (id == ID_SETTINGS) {
+        show_settings();
     } else if (id == ID_STATUS) {
         show_status();
     } else if (id == ID_STARTUP) {
@@ -365,6 +493,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_DESTROY:
             if (volume_window) DestroyWindow(volume_window);
+            if (settings_window) DestroyWindow(settings_window);
             tray(NIM_DELETE);
             PostQuitMessage(0);
             return 0;
@@ -374,12 +503,27 @@ static LRESULT CALLBACK window_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
 
 /* ---- Starting ---- */
 
+/* This program's first version: its file, its start-up entry and its volume. */
+static void remove_old(const char *folder, const char *slash) {
+    char old[MAX_PATH];
+    HKEY k;
+    wsprintfA(old, "%s%s" OLD_FILE_NAME, folder, slash);
+    if (GetFileAttributesA(old) != 0xFFFFFFFF)
+        for (int i = 0; i < 15 && !DeleteFileA(old); ++i) Sleep(200); /* it may still be closing */
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_WRITE, &k) == ERROR_SUCCESS) {
+        RegDeleteValueA(k, OLD_NAME);
+        RegCloseKey(k);
+    }
+    RegDeleteKeyA(HKEY_CURRENT_USER, OLD_KEY);
+}
+
 static void install(const char *from) {
     char to[MAX_PATH], folder[MAX_PATH], text[MAX_PATH + 200];
-    GetWindowsDirectoryA(folder, sizeof folder - 16);
-    wsprintfA(to, "%s%sISBTRAY.EXE", folder, folder[lstrlenA(folder) - 1] == '\\' ? "" : "\\");
+    GetWindowsDirectoryA(folder, sizeof folder - 20);
+    const char *slash = folder[lstrlenA(folder) - 1] == '\\' ? "" : "\\";
+    wsprintfA(to, "%s%s" FILE_NAME, folder, slash);
     wsprintfA(text,
-              "Install the IDE Synth Bay control program on this PC?\n\n"
+              "Install " NAME " on this PC?\n\n"
               "It's copied to %s and starts with Windows.",
               to);
     if (MessageBoxA(NULL, text, NAME, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
@@ -398,9 +542,10 @@ static void install(const char *from) {
     }
     SetFileAttributesA(to, FILE_ATTRIBUTE_NORMAL); /* a CD's files are read-only */
     start_with_windows(to);
+    remove_old(folder, slash);
     SetCurrentDirectoryA(folder); /* it mustn't start in the CD's */
     if (WinExec(to, SW_SHOW) > 31)
-        MessageBoxA(NULL, "Installed. Click the CD icon next to the clock to change the disc.", NAME,
+        MessageBoxA(NULL, "Installed. Click its icon next to the clock to change the disc.", NAME,
                     MB_OK | MB_ICONINFORMATION);
 }
 
@@ -430,15 +575,17 @@ static void run(void) {
     c.lpfnWndProc = volume_proc;
     c.lpszClassName = VOLUME_CLASS;
     if (!RegisterClassA(&c)) return;
+    c.lpfnWndProc = settings_proc;
+    c.lpszClassName = SETTINGS_CLASS;
+    if (!RegisterClassA(&c)) return;
     window = CreateWindowExA(WS_EX_TOOLWINDOW, CLASS, NAME, WS_POPUP, 0, 0, 0, 0, NULL, NULL, instance, NULL);
     if (!window) return;
     taskbar_created = RegisterWindowMessageA("TaskbarCreated");
     add_icon();
-    int level = saved_level();
-    if (level >= 0 && connect_drive() && status[4]) command(VOLUME, (BYTE)level, 0, ASPI_NONE, NULL, 0);
 
     while (GetMessageA(&m, NULL, 0, 0) > 0) {
         if (volume_window && IsDialogMessageA(volume_window, &m)) continue;
+        if (settings_window && IsDialogMessageA(settings_window, &m)) continue;
         TranslateMessage(&m);
         DispatchMessageA(&m);
     }

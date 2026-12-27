@@ -266,6 +266,10 @@ CORE1_RAM_CD Reply bay(const uint8_t* c, State& st) {
         if (n) return Reply{Reply::Kind::Ask, n < BAY_STATUS_BYTES ? n : BAY_STATUS_BYTES, 0, 0};
     } else if (c[4] == BAY_LIST) {
         if (n) return Reply{Reply::Kind::Ask, n < BAY_LIST_BYTES ? n : BAY_LIST_BYTES, 0, 0};
+    } else if (c[4] == BAY_SETTINGS) {
+        if (n) return Reply{Reply::Kind::Ask, n < BAY_SETTINGS_BYTES ? n : BAY_SETTINGS_BYTES, 0, 0};
+    } else if (c[4] == BAY_SET) {
+        if (n && n <= BAY_SET_BYTES) return Reply{Reply::Kind::Take, n, 0, 0};
     } else if (c[4] == BAY_REFRESH) {
         return Reply{Reply::Kind::Ask, 0, 0, 0};
     } else if (c[4] == BAY_VOLUME && st.audio) {
@@ -587,7 +591,7 @@ CORE1_RAM_CD Reply execute(const uint8_t* c, const Disc& disc, State& st, uint8_
 
 CORE1_RAM_CD Reply parameters(const uint8_t* c, const uint8_t* d, size_t n, State& st) {
     if (c[0] == OP_BAY) {
-        if (c[4] == BAY_DISC) return Reply{Reply::Kind::Ask, 0, 0, 0};
+        if (c[4] == BAY_DISC || c[4] == BAY_SET) return Reply{Reply::Kind::Ask, 0, 0, 0};
         // BAY_CHECK
         for (size_t i = 0; i < n; ++i)
             if (d[i] != uint8_t(i * 7 + 3)) return error(st, SENSE_BAD_PARAMETER);

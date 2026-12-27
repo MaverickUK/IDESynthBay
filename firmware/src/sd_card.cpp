@@ -874,11 +874,19 @@ bool mounted() {
     return s_sd.fatType() != 0;
 }
 
+// The new file writeConfigOnce() makes before the old one goes.
+constexpr const char* NEW_CONFIG = "HDDSYNTH.NEW";
+
 static bool readConfigOnce(char* buf, size_t size, size_t& len, bool& truncated) {
     len = 0;
     truncated = false;
     FsFile f;
-    if (!f.open(drive_config::FILE_NAME, O_RDONLY)) return false;
+    if (!f.open(drive_config::FILE_NAME, O_RDONLY)) {
+        // The power went between writeConfigOnce()'s last two steps
+        if (!s_sd.exists(NEW_CONFIG) || !s_sd.rename(NEW_CONFIG, drive_config::FILE_NAME) ||
+            !f.open(drive_config::FILE_NAME, O_RDONLY))
+            return false;
+    }
     int n = f.read(buf, size);
     truncated = n >= 0 && uint64_t(n) < f.fileSize();
     f.close();
@@ -900,11 +908,25 @@ bool readConfig(char* buf, size_t size, size_t& len, bool& truncated, Print& log
 }
 
 static bool writeConfigOnce(const char* text, size_t len) {
+    // Beside the old file, read back, and only then in its place: a power cut
+    // at any moment leaves one whole file (readConfigOnce finds either). The
+    // drive may be the PC's only disk, and this file names its image.
     FsFile f;
-    if (!f.open(drive_config::FILE_NAME, O_RDWR | O_CREAT | O_TRUNC)) return false;
+    if (!f.open(NEW_CONFIG, O_RDWR | O_CREAT | O_TRUNC)) return false;
     bool ok = f.write(text, len) == len && f.sync();
     f.close();
-    return ok;
+    ok = ok && f.open(NEW_CONFIG, O_RDONLY) && f.fileSize() == len;
+    for (size_t at = 0; ok && at < len;) {
+        char part[64];
+        const size_t n = len - at < sizeof part ? len - at : sizeof part;
+        ok = f.read(part, n) == int(n) && memcmp(part, text + at, n) == 0;
+        at += n;
+    }
+    f.close();
+    if (ok && s_sd.exists(drive_config::FILE_NAME)) ok = s_sd.remove(drive_config::FILE_NAME);
+    if (ok) return s_sd.rename(NEW_CONFIG, drive_config::FILE_NAME);
+    if (s_sd.exists(drive_config::FILE_NAME)) s_sd.remove(NEW_CONFIG);  // the old one stays
+    return false;
 }
 
 // Console E's write. One that fails is retried once after restarting the

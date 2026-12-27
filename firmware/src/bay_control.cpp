@@ -5,6 +5,7 @@
 #include "audio_out.h"
 #include "disc_change.h"
 #include "disc_list.h"
+#include "host_settings.h"
 #include "mmc.h"
 #include "sd_card.h"
 
@@ -31,6 +32,18 @@ void status(uint8_t* out) {
     std::strncpy(reinterpret_cast<char*>(out) + 84, r.note, mmc::BAY_STATUS_BYTES - 85);
 }
 
+// SETTINGS's answer (mmc::BAY_SETTINGS_BYTES)
+void settings(uint8_t* out) {
+    std::memset(out, 0, mmc::BAY_SETTINGS_BYTES);
+    const host_settings::Report r = host_settings::report();
+    out[0] = r.saving;
+    out[1] = r.result;
+    out[2] = r.cd_volume;
+    out[3] = r.disc_counts;
+    std::strncpy(reinterpret_cast<char*>(out) + 16, r.disc, 65);
+    std::strncpy(reinterpret_cast<char*>(out) + 84, r.seek_timing, 16);
+}
+
 }  // namespace
 
 bool request(uint8_t* b) {
@@ -54,6 +67,20 @@ bool request(uint8_t* b) {
             std::memcpy(name, b + 16, n < 64 ? n : 64);
             const bool built_in = std::strcmp(name, "none") == 0 || std::strcmp(name, "tools") == 0;
             return (built_in || s_list.has(name)) && disc_change::start(name);
+        }
+        case mmc::BAY_SETTINGS:
+            settings(b);
+            return true;
+        case mmc::BAY_SET: {
+            char line[mmc::BAY_SET_BYTES + 1] = "";
+            const unsigned n = unsigned(b[7] << 8 | b[8]);
+            std::memcpy(line, b + 16, n < mmc::BAY_SET_BYTES ? n : mmc::BAY_SET_BYTES);
+            char* value = std::strchr(line, '=');
+            if (!value) return false;
+            *value++ = '\0';
+            // A disc that's there: the drive would start empty without it
+            if (std::strcmp(line, "cdrom") == 0 && std::strcmp(value, "tools") != 0 && !s_list.has(value)) return false;
+            return host_settings::start(line, value);
         }
         default:
             return false;

@@ -1,6 +1,6 @@
 # Controlling the drive from Windows (design)
 
-Status: **step 1 done** (0.37.0-dev.13). Windows 95 passes our commands through unchanged (`ISBPROBE.EXE`, 0.37.0-dev.14). **Steps 2 and 3 work on the Packard Bell** (0.37.0-dev.15), but for the volume slider's effect on music, not yet heard. Step 4, the settings, is next.
+Status: **step 1 done** (0.37.0-dev.13). Windows 95 passes our commands through unchanged (`ISBPROBE.EXE`, 0.37.0-dev.14). **Steps 2 and 3 work on the Packard Bell** (0.37.0-dev.15), and so does **step 4, the settings** (0.37.0-dev.16), but the board hasn't yet been restarted with settings saved from Windows. The program is called **IDE Synth Bay 9x** (`SYNTHBAY.EXE`).
 
 A small program in Windows 95's system tray that changes the CD image, sets the CD volume and changes settings on IDE Synth Bay, over the IDE cable. No USB, network or driver needed on the PC.
 
@@ -26,7 +26,8 @@ One vendor command, opcode D0h, with a signature in the packet, so nothing else'
 | 4 Refresh | none | reads the card's folder again; List says when it's in |
 | 5 Change disc | out | a name from the list, `tools`, or `none` to eject: console `M`'s steps |
 | 6 Set volume | none | the master volume, 0-255, in the packet; on top of the one programs set |
-| Get, set setting | in, out | the settings allowed below (not written yet) |
+| 7 Settings | in | the settings offered below, and how the last save went |
+| 8 Set | out | `key=value`, saved in `HDDSYNTH.INI` |
 
 The layouts are in `src/mmc.h`, `src/bay_control.cpp` and `src/disc_list.h`.
 
@@ -42,9 +43,10 @@ Core 1 checks the signature and hands the command to core 0, showing BSY meanwhi
 
 The board is the PC's hard disk: a wrong setting can leave it unable to boot, with no way to undo it from Windows.
 
-- **Offered:** the disc at power-on (`cdrom`), CD volume at power-on, seek timing. More once each has been judged safe.
+- **Offered:** the disc at power-on (`cdrom`, only one that's on the card, or `tools`), CD volume (`cd_volume`, saved as the volume window closes), seek timing (`seek_timing`, at once). More once each has been judged safe.
 - **Never offered:** `device0`, `device1`, `register_table`, `dma`, `isa` and other bus settings. Those stay with the card in a computer, or the USB console.
-- The firmware enforces the list, not just the program.
+- The firmware enforces the list, not just the program (`drive_config::setFromHost`), and refuses a change if any other setting would come out different.
+- The file is replaced only by a whole new one that has been read back, so a power cut while saving can't lose it. With no `HDDSYNTH.INI`, or one it can't read, nothing is saved.
 - A disc change while a program has files open on D: confuses that program, as pulling a real disc would. The drive doesn't track locking (PREVENT REMOVAL), so the menu doesn't warn yet.
 
 ## The program

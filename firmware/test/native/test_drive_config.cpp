@@ -216,6 +216,57 @@ TEST(test_config_image_none) {
     CHECK_STR(edited("device0 = HDDSYNTH.IMG\r\n", "device0", "none"), "device0 = none\r\n");  // what console E writes
 }
 
+TEST(test_config_cd_volume) {
+    CHECK_EQ(parsed("").cd_volume, 100);
+    CHECK_EQ(parsed(drive_config::defaultFile()).cd_volume, 100);
+    CHECK_EQ(parsed("cd_volume = 0\n").cd_volume, 0);
+    CHECK_EQ(parsed("CD_Volume = 65 # quieter\n").cd_volume, 65);
+    for (const char* bad : {"cd_volume = 101", "cd_volume = -1", "cd_volume = loud", "cd_volume =", "cd_volume = 0100"}) {
+        CHECK_EQ(parsed(bad).cd_volume, 100);
+        CHECK_EQ(parsed(bad).warning_count, 1u);
+    }
+    CHECK_EQ(drive_config::volumeLevel(100), 255);
+    CHECK_EQ(drive_config::volumeLevel(50), 64);
+    CHECK_EQ(drive_config::volumeLevel(0), 0);
+}
+
+// What the control program in Windows may change, and nothing else.
+TEST(test_config_set_from_host) {
+    const std::string file = "device0 = P200.IMG\r\ndevice1 = cdrom # ours\r\ncdrom = MONKEY.CUE # a disc\r\n"
+                             "register_table = on\r\ndma = off\r\nseek_timing = synth\r\n";
+    char out[drive_config::MAX_FILE];
+    auto set = [&](const std::string& text, const char* key, const char* value) {
+        const size_t n = drive_config::setFromHost(text.data(), text.size(), key, value, out, sizeof out);
+        return std::string(out, n);
+    };
+    CHECK_STR(parsed("cdrom = \"A # B.ISO\" # \"mine\"").cdrom, "A # B.ISO");
+    CHECK_STR(parsed("cdrom = A.ISO # \"mine\"").cdrom, "A.ISO");
+    CHECK_STR(parsed("cdrom = \"A.ISO # mine").cdrom, "HDDSYNTH.ISO");  // never closed
+    const std::string disc = set(file, "cdrom", "Disc #1 (UK).iso");
+    CHECK_STR(parsed(disc.c_str()).cdrom, "Disc #1 (UK).iso");
+    CHECK_STR(parsed(disc.c_str()).device0, "P200.IMG");
+    CHECK(parsed(disc.c_str()).register_table);
+    CHECK(disc.find("# a disc") != std::string::npos);
+    CHECK_STR(parsed(set(disc, "cdrom", "tools").c_str()).cdrom, "tools");  // over a quoted one
+    CHECK_STR(parsed(set(file, "cdrom", std::string(64, 'x').c_str()).c_str()).cdrom, std::string(64, 'x').c_str());
+    CHECK_EQ(parsed(set(file, "cd_volume", "35").c_str()).cd_volume, 35);  // a new line
+    CHECK_EQ(parsed(set("", "cd_volume", "35").c_str()).cd_volume, 35);
+    CHECK_STR(seek_timing::settingName(parsed(set(file, "seek_timing", "voice91").c_str()).seek_timing), "voice91");
+    CHECK_STR(seek_timing::settingName(parsed(set(file, "seek_timing", "off").c_str()).seek_timing), "off");
+    // Never: what the PC starts from, and how the bus runs
+    for (const char* key : {"device0", "image", "device1", "register_table", "dma", "isa", "mode", "bus", "iordy", "geometry",
+                            "early_answers", "write_back", "CDROM", "", "cdrom "})
+        CHECK(set(file, key, "off").empty());
+    // Nor a value that isn't one, or that would add a line
+    for (const char* bad : {"", "none", "None", "a/b.iso", "a\"b.iso", "X.ISO\r\ndevice0 = none", "hddsynth.ini"})
+        CHECK(set(file, "cdrom", bad).empty());
+    CHECK(set(file, "cdrom", std::string(65, 'x').c_str()).empty());
+    for (const char* bad : {"101", "-1", "5 # x", "5\n"}) CHECK(set(file, "cd_volume", bad).empty());
+    for (const char* bad : {"fast", "", "voice91 #"}) CHECK(set(file, "seek_timing", bad).empty());
+    // No room
+    CHECK(set(std::string(drive_config::MAX_FILE - 10, '#'), "cd_volume", "35").empty());
+}
+
 // cdrom: the CD-ROM build's disc, beside the hard disk's image.
 TEST(test_config_cdrom) {
     Config c = parsed("");
@@ -511,6 +562,8 @@ void runDriveConfigTests() {
     RUN(test_config_isa);
     RUN(test_config_seek_timing);
     RUN(test_config_image_none);
+    RUN(test_config_cd_volume);
+    RUN(test_config_set_from_host);
     RUN(test_config_cdrom);
     RUN(test_config_device1_cdrom);
     RUN(test_config_device0_cdrom);

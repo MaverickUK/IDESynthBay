@@ -4,6 +4,26 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.16] - 2026-12-27 (branch `cd-audio`)
+
+### Added
+- **Settings from Windows:** the control program's *Settings* chooses how fast the hard disk is (`seek_timing`, from then on) and which disc is in the CD-ROM drive at power-on (`cdrom`). They're saved in `HDDSYNTH.INI`. The firmware takes only those two and `cd_volume`, and refuses a change if any other setting would come out different ([windows-control.md](windows-control.md)).
+- **`cd_volume`** in `HDDSYNTH.INI`, 0 to 100: how loud CD music plays, from power-on. The program's volume window saves it as it closes, so it now holds in DOS too.
+
+### Changed
+- **The program is called IDE Synth Bay 9x** (`SYNTHBAY.EXE`, was `ISBTRAY.EXE`), with an icon drawn from the project's logo. Installing it removes the old one.
+- **`HDDSYNTH.INI` survives a power cut while it's being saved** (console `E` too): the new file is written beside it as `HDDSYNTH.NEW`, read back, and only then takes its place; the drive finds either at its next start. Before, the file was emptied first.
+
+### Fixed
+- A `#` in a quoted value no longer starts a comment, so `cdrom = "Disc #1.iso"` with a space before the `#` works.
+
+### Tested
+- Native tests: 117,497 checks, 0 failures. Simulation: 605 passed. All the program uses is in the DLLs from the Packard Bell's Windows 95.
+- **On PCB rev 0.4 with the PC off:** `cd_volume` added by console `E` with the new way of saving; after a restart every setting read the same.
+- **On the Packard Bell (Windows 95):** the program replaced the old one, changed discs, and its volume slider changes the music (dev.15's open question). Volume, `seek_timing = voice91` and `cdrom` were saved from Windows in about 32 ms each, with music playing: no gaps or read errors. With voice91, disk commands went from 1.5 to 15 ms on average.
+- **Not yet tested:** the board starting with settings saved from Windows. The PC was restarted, but the board stayed powered over USB and never reloaded the file. Nor has a power cut in the middle of a save been tried.
+- **Owed:** as dev.8, the speed run and core 1's layout.
+
 ## [0.37.0-dev.15] - 2026-12-27 (branch `cd-audio`)
 
 ### Added

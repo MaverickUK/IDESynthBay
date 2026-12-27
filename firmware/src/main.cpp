@@ -24,6 +24,7 @@
 #include "board.h"
 #include "audio_out.h"
 #include "bay_control.h"
+#include "host_settings.h"
 #include "psram.h"
 #include "write_back_drive.h"
 #include "bus_sample.h"
@@ -1603,6 +1604,7 @@ __attribute__((noinline)) static void housekeeping(uint32_t now_us) {
     write_back_drive::service();  // write_back = on: a run of cached writes to the card, when it's time
     audio_out::service();  // CD audio: a chunk from the card, or the test tone's next step
     bay_control::service();  // a step of listing the card's discs, when the control program asks
+    host_settings::service();  // and a setting it changed
     psram::service();  // a chunk of the PSRAM test, when `Q` has it running
     handleConsole();
 }

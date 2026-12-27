@@ -7,9 +7,9 @@ set -e
 cd "$(dirname "$0")"
 python3 make_icon.py
 mkdir -p ../.pio/windows
-i686-w64-mingw32-windres isbtray.rc -O coff -o ../.pio/windows/isbtray.o
-for p in isbprobe isbtray; do
-    resources=; [ $p = isbtray ] && resources=../.pio/windows/isbtray.o
+i686-w64-mingw32-windres synthbay.rc -O coff -o ../.pio/windows/synthbay.o
+for p in isbprobe synthbay; do
+    resources=; [ $p = synthbay ] && resources=../.pio/windows/synthbay.o
     out="bin/$(echo $p | tr a-z A-Z).EXE"
     i686-w64-mingw32-gcc -std=c99 -Os -Wall -Wextra -march=pentium -mno-sse -ffreestanding -fno-stack-protector \
         -fno-asynchronous-unwind-tables -nostdlib -s $p.c aspi.c $resources -o "$out" \
