@@ -326,6 +326,20 @@ The fix runs only with sharing on, in core 1's rare code (`CORE1_RAM_RARE`); cor
 
 As dev.5 (6.51-6.53). The layout is recorded for both drive builds.
 
+## 0.37.0-dev.16: CD audio and the control program, `loop1` 12 bytes longer (27 Dec 2026)
+
+Since dev.6, `loop1` grew 12 bytes in its start-up lines, core 0's block shrank 4 bytes, and `.bss` starts 8.5 KB later; the rest of core 1's hard disk code is where it was. Measured as dev.6 (rev 0.4, the JMicron on the Mac, the test disk, multiword DMA 2, no CD-ROM), `-m speed` four times, the first run left out (7.83 and 7.80 MB/s), with dev.6 rebuilt from its commit and run the same evening as the control:
+
+| Build | Sequential read, MB/s | ms per 64 KB in the drive | Random 4 KB, IOPS | Write, MB/s |
+|---|---|---|---|---|
+| 0.37.0-dev.16 | 6.67, 6.68, 6.66 | 9.5 | 793, 790, 791 | 12.15, 12.15, 12.15 |
+| 0.37.0-dev.6, the control | 6.64, 6.62, 6.64 | 9.5-9.6 | 820, 806, 815 | 12.21, 12.17, 12.17 |
+
+- Reads 0.6% faster, writes 0.3% slower, random reads 2.7% slower (one build's have varied by up to 9% from run to run: dev.4's 823-895). The layout is recorded for both drive builds.
+- **The set-up itself measures differently from 14 December:** dev.6 then wrote 13.23-13.38 MB/s and read 6.51-6.52. Against those figures alone, dev.16 looked 8% slower at writing. The cause wasn't looked for (the card's settings, the hub and the Mac may all have changed), so run a control the same day before blaming a build.
+- `g_device_mem`, which holds the sector buffers, is no longer on a 32-byte boundary in dev.16 (it was, by chance, in dev.6). With the two builds this close, that wasn't followed up.
+- One round of each, not A-B-A; the hub was power-cycled between them. Not measured: PIO, the data lane, the register table.
+
 ## Ceilings on this adapter
 
 A 64 KB sequential read, if our part took no longer than each mode's cycle time allows, with the adapter's 10.7 ms per command and ~70 µs per sector unchanged:

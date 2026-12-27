@@ -23,8 +23,8 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 - **On the Packard Bell (Windows 95):** the program replaced the old one, changed discs, and its volume slider changes the music (dev.15's open question). Volume, `seek_timing = voice91` and `cdrom` were saved from Windows in about 32 ms each, with music playing: no gaps or read errors. With voice91, disk commands went from 1.5 to 15 ms on average.
 - **After a restart of the board (PC off),** it came back with the disc (`DOOM_SE.ISO`) and `seek_timing = off` chosen in Windows, and every other setting as before.
 - **Music while the PC reads the same disc** (dev.12's open question): 104 MB copied from `T7G1.CUE` to the hard disk in about 95 s while its audio track played: no gaps heard, 0 underruns, 0 read errors, the ring never under 19 of its 64 KB. The copy stopped there, with no error, of the disc's 613 MB.
+- **The speed run owed since dev.8,** through the USB adapter by multiword DMA 2: reads 6.66-6.68 MB/s and writes 12.15, against 6.62-6.64 and 12.17-12.21 for dev.6 the same evening; random 4 KB reads 790-793 a second against 806-820, within what one build varies by. Core 1's layout is recorded for both drive builds ([speed-log.md](speed-log.md)).
 - **Not yet tested:** starting with a `cd_volume` other than 100, and a power cut in the middle of a save.
-- **Owed:** as dev.8, the speed run and core 1's layout.
 
 ## [0.37.0-dev.15] - 2026-12-27 (branch `cd-audio`)
 

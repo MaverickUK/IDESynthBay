@@ -1,4 +1,4 @@
-block 20000120-200039d0 (14512 bytes)
+block 20000120-200039dc (14524 bytes)
 20000120    28 ata::regFor(bool, bool, unsigned int)
 20000140    72 ata::Device::selectUnit(unsigned char)
 200001a0    52 ata::Device::deviceWritten()
@@ -78,8 +78,8 @@ block 20000120-200039d0 (14512 bytes)
 20003340    38 earlyIdle(ata::Device&)
 20003380   120 postFetch(ata::Device&, unsigned long&) [clone .constprop.0]
 20003400  1172 runDrive(ata::Device&, bool) [clone .constprop.0]
-200038a0   304 loop1
-core0 block 200039e0-200050ec (5900 bytes)
+200038a0   316 loop1
+core0 block 200039e0-200050e8 (5896 bytes)
 200039e0    28 bus_observer::endsData(unsigned long)
 200039fc   192 bus_observer::look(unsigned long&)
 20003abc   648 bus_observer::poll(arduino::Print&, bool, bool, void (*)())
@@ -91,22 +91,22 @@ core0 block 200039e0-200050ec (5900 bytes)
 20003e4c    90 RamOverlayDisk::write(unsigned long, unsigned short const*)
 20003ea6    70 RamOverlayDisk::read(unsigned long, unsigned short*)
 20003eec    92 iordy_timer::poll()
-20003f48   140 releaseHeld()
-20003fd4   516 serveFetches()
-200041d8   804 loop
-200044fc   160 sector_check::Checker::checkIdentify(bool&)
-2000459c   122 sector_check::Checker::matchesExpected()
-20004616   246 sector_check::Checker::checkExpected()
-2000470c   436 sector_check::Checker::finishSector(bool)
-200048c0   192 sector_check::Checker::observe(unsigned long, bool)
-20004980    28 seek_timing::Scheduler::readAheadAt(unsigned long) const
-2000499c   236 seek_timing::Scheduler::flushRun(unsigned long long, seek_timing::Release&)
-20004a88    56 seek_timing::Scheduler::flushIdle(unsigned long long, seek_timing::Release&)
-20004ac0   188 seek_timing::Scheduler::flushAll(unsigned long long, seek_timing::Release*)
-20004b7c  1032 seek_timing::Scheduler::onSector(unsigned long long, unsigned long, unsigned long, bool, unsigned long)
-20004f84    28 write_back_drive::WordStore::put(unsigned long, unsigned short const*)
-20004fa0    26 write_back_drive::WordStore::get(unsigned long, unsigned short*)
-20004fba    54 write_back::Disk::find(unsigned long) const
-20004ff0    62 write_back::Disk::read(unsigned long, unsigned short*)
-2000502e   190 write_back::Disk::write(unsigned long, unsigned short const*)
-bss 2000dbe0
+20003f48   100 releaseHeld()
+20003fac   552 serveFetches()
+200041d4   804 loop
+200044f8   160 sector_check::Checker::checkIdentify(bool&)
+20004598   122 sector_check::Checker::matchesExpected()
+20004612   246 sector_check::Checker::checkExpected()
+20004708   436 sector_check::Checker::finishSector(bool)
+200048bc   192 sector_check::Checker::observe(unsigned long, bool)
+2000497c    28 seek_timing::Scheduler::readAheadAt(unsigned long) const
+20004998   236 seek_timing::Scheduler::flushRun(unsigned long long, seek_timing::Release&)
+20004a84    56 seek_timing::Scheduler::flushIdle(unsigned long long, seek_timing::Release&)
+20004abc   188 seek_timing::Scheduler::flushAll(unsigned long long, seek_timing::Release*)
+20004b78  1032 seek_timing::Scheduler::onSector(unsigned long long, unsigned long, unsigned long, bool, unsigned long)
+20004f80    28 write_back_drive::WordStore::put(unsigned long, unsigned short const*)
+20004f9c    26 write_back_drive::WordStore::get(unsigned long, unsigned short*)
+20004fb6    54 write_back::Disk::find(unsigned long) const
+20004fec    62 write_back::Disk::read(unsigned long, unsigned short*)
+2000502a   190 write_back::Disk::write(unsigned long, unsigned short const*)
+bss 2000fde0
