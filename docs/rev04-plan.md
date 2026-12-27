@@ -16,7 +16,7 @@ The first board arrived on 11 Dec and runs branch `rev04-firmware` (0.35.3-dev.1
 | 5. PDIAG# (33), CSEL (42) | read only, for `p` | `CSEL=0` on the adapter's cable, `PDIAG#=1` |
 | 1. IOCS16# (GPIO 2) | done since 0.20.0 (`iocs16.pio`) | not yet: only the ICL 386's ISA card uses it |
 | 4. Series resistors (0 Ω fitted) | none needed | not yet looked at with a scope |
-| 2. The 44-pin header, 8. Molex and 44-pin power | none needed | not yet |
+| 2. The 44-pin header, 8. Molex and 44-pin power | none needed | Molex runs the board in the Packard Bell, alone and with USB, neither feeding the other (27 Dec); the 44-pin header not yet tried |
 | 9. IORDY's backup pull-up (R53) | none needed | not yet |
 | 7. PSRAM (GPIO 47) | set-up and pattern test (branch `psram`) | `psram=8192K`; the pattern test clean for an hour (870 passes) beside a card soak |
 | 6. CD audio (GPIO 44-45) | done (branch `cd-audio`, 0.37.0-dev.11 to dev.16) | on the Pentium 200 with an AWE32, in Windows 95: Monkey Island's music, the volume, and music during a file copy from the same disc |
@@ -30,7 +30,7 @@ From [pcb-bringup-rev04.md](pcb-bringup-rev04.md), what's left that needs only t
 - **GPIO 2, 32, 33 and 42** for shorts to their neighbours with the meter (the solder-bridge test doesn't cover them).
 - **R53:** header pin 27 reads 3.3 V with the cable out. Then **the second NS1081** (serial `0123456789ABCDE`), which never detected rev 0.3: if it detects rev 0.4, R53 was the fix (note it in [pcb-rev04.md](pcb-rev04.md), item 9).
 - **The drive's tests not yet run:** slices 1-2 (from the Windows rig: they can't re-detect on the Mac), slice 5 and `-m card`, and `-m speed` in PIO on early answers and the data lane against rev 0.3's figures in [speed-log.md](speed-log.md).
-- **Power:** Molex alone, Molex with USB-C, and neither feeding the other (step 8).
+- ~~**Power:** Molex alone, Molex with USB-C, and neither feeding the other (step 8).~~ Done, 27 Dec.
 - **Done when:** every box in steps 1-6 and 8's power items is ticked, or has a note saying why not.
 
 **Before the adapter goes on, serve the test disk (`T`) or `HDDBENCH.IMG` (`J`).** On 11 Dec the adapter went on while the drive served `ICL386.IMG`, and macOS wrote its hidden folders into it.

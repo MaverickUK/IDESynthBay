@@ -57,7 +57,7 @@ You'll need what rev 0.3 needed (a multimeter with a continuity beeper, USB-C, t
 ## 8. The 44-pin header and the Molex input
 
 - [ ] **44-pin:** only one header to a host at a time. On a 44-pin host (the Amiga 1200, a laptop) with a short cable: the board powers from pins 41-42 (USB-C out), the power LED lights and the drive is detected.
-- [ ] **Molex:** the board powers from a PC's disk-power plug alone, and from Molex and USB-C together, with neither feeding the other (the diodes: VBUS reads no more than USB's 5 V with Molex in and the USB cable unplugged from the PC).
+- [x] **Molex:** the board powers from a PC's disk-power plug alone, and from Molex and USB-C together, with neither feeding the other (the diodes: VBUS reads no more than USB's 5 V with Molex in and the USB cable unplugged from the PC). *27 Dec, the Packard Bell: Windows 95 started with the board on Molex alone, powered up with the PC; USB plugged in while Windows ran didn't restart the board. Unpowered, a meter's diode test between the Molex +5 V pin and D1's anode (VBUS) read OL both ways, so neither feeds the other.*
 - [ ] **The Amiga 1200** from the 44-pin header with a short cable: does it boot now (`iordy = off`)? That was the reason for the header.
 
 ## Not on this list yet
