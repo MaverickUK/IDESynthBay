@@ -22,6 +22,7 @@
 #include <cstdlib>
 
 #include "board.h"
+#include "audio_out.h"
 #include "psram.h"
 #include "write_back_drive.h"
 #include "bus_sample.h"
@@ -1584,6 +1585,7 @@ __attribute__((noinline)) static void housekeeping(uint32_t now_us) {
     (void)now_us;
 #endif
     write_back_drive::service();  // write_back = on: a run of cached writes to the card, when it's time
+    audio_out::service();  // the CD audio test tone, when `a` has it playing
     psram::service();  // a chunk of the PSRAM test, when `Q` has it running
     handleConsole();
 }

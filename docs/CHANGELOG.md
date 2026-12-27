@@ -4,6 +4,15 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.11] - 2026-12-27 (branch `cd-audio`)
+
+### Added
+- **A test tone on PCB rev 0.4's CD audio header** (console `a`, on and off): 381 Hz on the left, 763 Hz on the right, then both, 2 s each, off by itself after 5 minutes. PWM slice 10 on GPIO 44-45, 10 bits at 195 kHz, one DMA channel; half of full scale. It checks the header's order and the level before any CD audio is played.
+
+### Tested
+- **On the Packard Bell, into the AWE32's CD IN, with Windows 95 running:** both channels heard, a good level, no hiss, buzz or crackle. The channels came out swapped (the high tone on the left); the cable is probably plugged in backwards, still to be checked.
+- Native tests: 26,432 checks, 0 failures. Simulation: 605 passed. **Owed:** as dev.8, the speed run and core 1's layout.
+
 ## [0.37.0-dev.10] - 2026-12-27 (branch `cable-sharing`)
 
 ### Fixed

@@ -12,6 +12,7 @@
 #include <cstdlib>
 
 #include "board.h"
+#include "audio_out.h"
 #include "psram.h"
 #include "write_back_drive.h"
 #include "bus_sample.h"
@@ -644,7 +645,7 @@ void handleConsole() {
                                "L activity link, U link loopback test, V drive gone/back, W write-behind, O observer full/spot checks, "
                                "H seek timing on/off, P then e/l/i/0 bus program (restarts), "
                                "M then a disc and Enter: the CD-ROM's disc (device0 or device1 = cdrom), "
-                               "x short test (cable unplugged), Q PSRAM test on/off (rev 0.4), "
+                               "x short test (cable unplugged), Q PSRAM test on/off (rev 0.4), a CD audio test tone on/off (rev 0.4), "
                                "b reboot to bootloader");
 #endif
                 break;
@@ -652,6 +653,7 @@ void handleConsole() {
             case 'm':  // a timestamp, so tests can line phases up with the trace
                 Serial.printf("MARK %lu\n", (unsigned long)time_us_32());
                 break;
+            case 'a': audio_out::toggleTone(); break;  // rev 0.4's CD audio header: the test tone
             case 'Q': psram::toggleTest(); break;  // rev 0.4's PSRAM: the pattern test
             case 'x':
                 Serial.println("# SHORT TEST drives the bus pins. UNPLUG THE IDE CABLE from the BB48 first,");
