@@ -12,7 +12,7 @@ The first board arrived on 11 Dec and runs branch `rev04-firmware` (0.35.3-dev.1
 |---|---|---|
 | Tells itself from rev 0.3 (SD_PWR#'s pull-down) | done | `board=rev0.4` |
 | 3. The card's power switch (GPIO 43) | done: power cut once if SDIO won't start | a card stuck in SPI mode came back on SDIO (`card_power_cycles=1`); the rail not yet measured |
-| 5. DASP# (GPIO 32), the case's disk light | done | seen low on the cable during writes; not yet on a retro PC's LED |
+| 5. DASP# (GPIO 32), the case's disk light | done | lights the Packard Bell's case light with the board's LED (27 Dec) |
 | 5. PDIAG# (33), CSEL (42) | read only, for `p` | `CSEL=0` on the adapter's cable, `PDIAG#=1` |
 | 1. IOCS16# (GPIO 2) | done since 0.20.0 (`iocs16.pio`) | not yet: only the ICL 386's ISA card uses it |
 | 4. Series resistors (0 Ω fitted) | none needed | not yet looked at with a scope |

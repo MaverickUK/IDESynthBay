@@ -40,6 +40,8 @@ void settings(uint8_t* out) {
     out[1] = r.result;
     out[2] = r.cd_volume;
     out[3] = r.disc_counts;
+    out[4] = uint8_t(r.activity_light + 1);  // 0 before 0.37.0-dev.17, which hadn't the setting
+    out[5] = r.cd_unit;
     std::strncpy(reinterpret_cast<char*>(out) + 16, r.disc, 65);
     std::strncpy(reinterpret_cast<char*>(out) + 84, r.seek_timing, 16);
 }

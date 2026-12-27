@@ -467,6 +467,7 @@ void runSeekTimingTests();
 void runTwoDrivesTests();
 void runCableHandshakeTests();
 void run_table_rules_tests();
+void run_activity_light_tests();
 void run_audio_tone_tests();
 void run_cd_audio_tests();
 void run_bay_control_tests();
@@ -519,6 +520,7 @@ int main() {
     runTwoDrivesTests();
     runCableHandshakeTests();
     run_table_rules_tests();
+    run_activity_light_tests();
     run_audio_tone_tests();
     run_cd_audio_tests();
     run_bay_control_tests();

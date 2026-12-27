@@ -35,7 +35,7 @@ enum { TIMER_CHANGE = 1, TIMER_ICON = 2 };
 enum { ID_EJECT = 1, ID_TOOLS, ID_VOLUME, ID_SETTINGS, ID_STATUS, ID_STARTUP, ID_EXIT, ID_DISCS = 1000 };
 
 static HINSTANCE instance;
-static HWND window, volume_window, slider, settings_window, disc_box, speed_box;
+static HWND window, volume_window, slider, settings_window, disc_box, speed_box, light_box;
 static HICON icon;
 static UINT taskbar_created;
 static BOOL connected, busy;
@@ -243,7 +243,16 @@ static const struct {
     {"synth", "Like the drive the IDE Synth is playing"},
 };
 enum { SPEEDS = sizeof speeds / sizeof speeds[0] };
-static int disc_was, speed_was;
+/* activity_light, in the order of the firmware's activity_light::Setting. The
+   drives are named by what they are: this program needs the CD-ROM, so it's
+   either beside a hard disk or alone. */
+static const char *const lights[] = {"both", "primary", "secondary"};
+static const char *const light_texts[2][3] = {
+    {"Both drives", "The primary drive only (CD-ROM)", "The secondary drive only"},
+    {"Both drives", "The primary drive only (hard disk)", "The secondary drive only (CD-ROM)"},
+};
+enum { LIGHTS = 3 };
+static int disc_was, speed_was, light_was;
 
 static HWND control(const char *class, const char *text, DWORD style, int x, int y, int cx, int cy, int id) {
     HWND w = CreateWindowExA(lstrcmpiA(class, "COMBOBOX") ? 0 : WS_EX_CLIENTEDGE, class, text, WS_CHILD | WS_VISIBLE | style, x,
@@ -254,20 +263,31 @@ static HWND control(const char *class, const char *text, DWORD style, int x, int
 
 static void save_settings(void) {
     char name[NAME_BYTES];
-    int disc = (int)SendMessageA(disc_box, CB_GETCURSEL, 0, 0), speed = (int)SendMessageA(speed_box, CB_GETCURSEL, 0, 0);
+    int disc = (int)SendMessageA(disc_box, CB_GETCURSEL, 0, 0), speed = (int)SendMessageA(speed_box, CB_GETCURSEL, 0, 0),
+        light = (int)SendMessageA(light_box, CB_GETCURSEL, 0, 0), failures = 0;
     const char *failed = NULL;
     HCURSOR before = SetCursor(LoadCursorA(NULL, (LPCSTR)IDC_WAIT));
-    if (speed >= 0 && speed != speed_was && !save_setting("seek_timing", speeds[speed].value)) failed = "The hard disk's speed";
+    if (speed >= 0 && speed != speed_was && !save_setting("seek_timing", speeds[speed].value)) {
+        failed = "The hard disk's speed";
+        ++failures;
+    }
+    if (light >= 0 && light != light_was && !save_setting("activity_light", lights[light])) {
+        failed = "The disk light's setting";
+        ++failures;
+    }
     /* By its place in the list: the discs, then the tools disc, then one that's not on the card */
     if (disc >= 0 && disc != disc_was && disc <= disc_count) {
         lstrcpyA(name, disc < disc_count ? discs[disc] : "tools");
-        if (!save_setting("cdrom", name)) failed = failed ? "Neither setting" : "The disc at power-on";
+        if (!save_setting("cdrom", name)) {
+            failed = "The disc at power-on";
+            ++failures;
+        }
     }
     SetCursor(before);
     DestroyWindow(settings_window);
     if (failed) {
         char s[200];
-        wsprintfA(s, "%s couldn't be saved on the SD card. Nothing else on it has changed.", failed);
+        wsprintfA(s, "%s couldn't be saved on the SD card.", failures > 1 ? "Some of the settings" : failed);
         say(s, MB_ICONEXCLAMATION);
     }
 }
@@ -297,7 +317,7 @@ static void show_settings(void) {
         say("The drive's settings can't be read.", MB_ICONEXCLAMATION);
         return;
     }
-    RECT r = {0, 0, 330, 196};
+    RECT r = {0, 0, 330, 250};
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRect(&r, style, FALSE);
     int cx = r.right - r.left, cy = r.bottom - r.top;
@@ -307,17 +327,21 @@ static void show_settings(void) {
     DWORD box = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST;
     control("STATIC", "&Hard disk speed (from now on):", 0, 12, 12, 306, 16, 0);
     speed_box = control("COMBOBOX", "", box, 12, 30, 306, 160, 100);
-    control("STATIC", "&Disc in the CD-ROM drive when the PC is switched on:", 0, 12, 66, 306, 16, 0);
-    disc_box = control("COMBOBOX", "", box, 12, 84, 306, 200, 101);
-    control("STATIC", "Saved on the SD card. The CD music's volume is saved when you close its own window.", 0, 12, 118, 306, 32, 0);
-    control("BUTTON", "OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 154, 160, 78, 24, IDOK);
-    control("BUTTON", "Cancel", WS_TABSTOP, 240, 160, 78, 24, IDCANCEL);
+    control("STATIC", "Disk &light flashes for:", 0, 12, 66, 306, 16, 0);
+    light_box = control("COMBOBOX", "", box, 12, 84, 306, 100, 102);
+    control("STATIC", "&Disc in the CD-ROM drive when the PC is switched on:", 0, 12, 120, 306, 16, 0);
+    disc_box = control("COMBOBOX", "", box, 12, 138, 306, 200, 101);
+    control("STATIC", "Saved on the SD card. The CD music's volume is saved when you close its own window.", 0, 12, 172, 306, 32, 0);
+    control("BUTTON", "OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 154, 214, 78, 24, IDOK);
+    control("BUTTON", "Cancel", WS_TABSTOP, 240, 214, 78, 24, IDCANCEL);
 
     speed_was = disc_was = -1;
     for (int i = 0; i < SPEEDS; ++i) {
         SendMessageA(speed_box, CB_ADDSTRING, 0, (LPARAM)speeds[i].text);
         if (lstrcmpiA(speeds[i].value, SET_SPEED) == 0) speed_was = i;
     }
+    for (int i = 0; i < LIGHTS; ++i) SendMessageA(light_box, CB_ADDSTRING, 0, (LPARAM)light_texts[settings[5] & 1][i]);
+    light_was = settings[4] <= LIGHTS ? settings[4] - 1 : -1; /* 0, so none: firmware without the setting */
     for (int i = 0; i < disc_count; ++i) {
         SendMessageA(disc_box, CB_ADDSTRING, 0, (LPARAM)discs[i]);
         if (lstrcmpiA(discs[i], SET_DISC) == 0) disc_was = i;
@@ -331,7 +355,9 @@ static void show_settings(void) {
         disc_was = disc_count + 1;
     }
     SendMessageA(speed_box, CB_SETCURSEL, (WPARAM)speed_was, 0);
+    SendMessageA(light_box, CB_SETCURSEL, (WPARAM)light_was, 0);
     SendMessageA(disc_box, CB_SETCURSEL, (WPARAM)disc_was, 0);
+    EnableWindow(light_box, light_was >= 0);
     EnableWindow(disc_box, settings[3]); /* off: HDDSYNTH.INI's device1 names the disc itself */
     ShowWindow(settings_window, SW_SHOW);
     SetForegroundWindow(settings_window);

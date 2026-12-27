@@ -230,6 +230,23 @@ TEST(test_config_cd_volume) {
     CHECK_EQ(drive_config::volumeLevel(0), 0);
 }
 
+TEST(test_config_activity_light) {
+    using activity_light::Setting;
+    CHECK(parsed("").activity_light == Setting::Both);
+    CHECK(parsed("activity_light = primary\n").activity_light == Setting::Primary);
+    CHECK(parsed("Activity_Light = Secondary # the CD\n").activity_light == Setting::Secondary);
+    CHECK_EQ(parsed("activity_light = primary\nactivity_light = both\n").warning_count, 1u);
+    for (const char* bad : {"activity_light = off", "activity_light =", "activity_light = primary secondary"}) {
+        CHECK(parsed(bad).activity_light == Setting::Both);
+        CHECK_EQ(parsed(bad).warning_count, 1u);
+    }
+    for (Setting s : {Setting::Both, Setting::Primary, Setting::Secondary}) {
+        Setting back = Setting::Both;
+        CHECK(drive_config::parseLight(drive_config::lightName(s), back) && back == s);
+    }
+    CHECK(drive_config::isKey("activity_light"));
+}
+
 // What the control program in Windows may change, and nothing else.
 TEST(test_config_set_from_host) {
     const std::string file = "device0 = P200.IMG\r\ndevice1 = cdrom # ours\r\ncdrom = MONKEY.CUE # a disc\r\n"
@@ -253,6 +270,11 @@ TEST(test_config_set_from_host) {
     CHECK_EQ(parsed(set("", "cd_volume", "35").c_str()).cd_volume, 35);
     CHECK_STR(seek_timing::settingName(parsed(set(file, "seek_timing", "voice91").c_str()).seek_timing), "voice91");
     CHECK_STR(seek_timing::settingName(parsed(set(file, "seek_timing", "off").c_str()).seek_timing), "off");
+    const std::string lit = set(file, "activity_light", "primary");
+    CHECK(parsed(lit.c_str()).activity_light == activity_light::Setting::Primary);
+    CHECK(parsed(set(lit, "activity_light", "both").c_str()).activity_light == activity_light::Setting::Both);
+    CHECK(parsed(set(lit, "cd_volume", "35").c_str()).activity_light == activity_light::Setting::Primary);  // kept
+    for (const char* bad : {"off", "", "primary # x"}) CHECK(set(file, "activity_light", bad).empty());
     // Never: what the PC starts from, and how the bus runs
     for (const char* key : {"device0", "image", "device1", "register_table", "dma", "isa", "mode", "bus", "iordy", "geometry",
                             "early_answers", "write_back", "CDROM", "", "cdrom "})
@@ -563,6 +585,7 @@ void runDriveConfigTests() {
     RUN(test_config_seek_timing);
     RUN(test_config_image_none);
     RUN(test_config_cd_volume);
+    RUN(test_config_activity_light);
     RUN(test_config_set_from_host);
     RUN(test_config_cdrom);
     RUN(test_config_device1_cdrom);

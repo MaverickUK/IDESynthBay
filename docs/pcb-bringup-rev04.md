@@ -42,7 +42,7 @@ You'll need what rev 0.3 needed (a multimeter with a continuity beeper, USB-C, t
 ## 5. DASP#: the case's disk light
 
 - [ ] On the USB adapter there's no light to watch: with a meter or scope on header pin 39, run a read (`-m speed`): it goes low while commands run and for `LED_MIN_MS` after, as the board's LED does. *11 Dec: `p` caught `DASP#=0` during a burst of writes; not yet with a meter.*
-- [ ] **On a retro PC** with its case's HDD LED on the motherboard's header: the light follows the drive's activity. If it's lit all the time or never, check pin 39's route through the bus switch, and that the LED's resistor is to 5 V (the host's side), not to ground.
+- [x] **On a retro PC** with its case's HDD LED on the motherboard's header: the light follows the drive's activity. *27 Dec: the Packard Bell (Pentium 200), its case light flashing with the board's green LED.* If it's lit all the time or never, check pin 39's route through the bus switch, and that the LED's resistor is to 5 V (the host's side), not to ground.
 
 ## 6. The drive's tests
 

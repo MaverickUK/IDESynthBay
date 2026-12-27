@@ -15,6 +15,7 @@
 //   write_back_psram = off # rev 0.4: the write-back cache in the PSRAM instead (2 MB)
 //   read_ahead = on        # fetch the next sector while the host reads this one
 //   activity_link = on     # tell an HDD Synth what the drive is doing
+//   activity_light = both  # whose commands light the LED and the PC's disk light: both, primary, secondary
 //   seek_timing = off      # hold commands for as long as a modelled drive would
 //   isa = off              # a 16-bit ISA IDE card: IORDY let go if held for 23 us
 //   early_answers = on     # answers ready at the chip select, for hosts that don't wait for IORDY
@@ -38,6 +39,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "activity_light.h"
 #include "identify.h"
 #include "seek_timing.h"
 
@@ -171,6 +173,7 @@ struct Config {
     Geometry geometry{};
     ::seek_timing::Setting seek_timing;  // off by default
     uint8_t cd_volume = 100;             // 0-100, volumeLevel()
+    activity_light::Setting activity_light = activity_light::Setting::Both;
     char warnings[MAX_WARNINGS][MAX_WARNING];
     size_t warning_count = 0;  // may exceed MAX_WARNINGS: only the first ones are kept
 };
@@ -232,7 +235,7 @@ size_t setKey(const char* text, size_t len, const char* key, const char* value, 
 
 // setKey() for the control program in Windows (docs/windows-control.md). The
 // drive may be the PC's only disk, so a wrong setting could stop it starting:
-// only `cdrom` (not `none`), `seek_timing` and `cd_volume` are taken, only a
+// only `cdrom` (not `none`), `seek_timing`, `cd_volume` and `activity_light` are taken, only a
 // value the drive will read back as given, and only if every other setting
 // comes out of the new text as it did of the old. 0: refused.
 size_t setFromHost(const char* text, size_t len, const char* key, const char* value, char* out, size_t size);
@@ -240,6 +243,10 @@ size_t setFromHost(const char* text, size_t len, const char* key, const char* va
 // `cd_volume` as cd_audio::Link's master volume, 0-255: squared, which is
 // nearer to how loud it sounds. windows/synthbay.c has the same.
 inline uint8_t volumeLevel(unsigned percent) { return uint8_t((percent * percent * 255 + 5000) / 10000); }
+
+// `activity_light`: "both", "primary" or "secondary". False: not one of them.
+const char* lightName(activity_light::Setting s);
+bool parseLight(const char* value, activity_light::Setting& out);
 
 // The file a `C` console command creates: the defaults, commented.
 const char* defaultFile();
