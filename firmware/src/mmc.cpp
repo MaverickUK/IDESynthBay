@@ -245,6 +245,14 @@ CORE1_RAM_CD bool fromMsf(const uint8_t* p, uint32_t& lba) {
     return true;
 }
 
+// MODE SELECT: the pages come from the host next, for parameters().
+CORE1_RAM_CD Reply modeSelect(const uint8_t* c, State& st) {
+    const uint32_t n = c[0] == OP_MODE_SELECT_6 ? c[4] : be16(c + 7);
+    if ((c[1] & 0x01) || n > MAX_PARAMETERS) return error(st, SENSE_BAD_FIELD);  // nothing is saved
+    if (!n) return good(st);
+    return Reply{Reply::Kind::Take, uint16_t(n), 0, 0};
+}
+
 // The audio commands, for a drive that plays. False: not one of them.
 CORE1_RAM_CD bool audioCommand(const uint8_t* c, const Disc& disc, State& st, Out& out, Reply& r) {
     switch (c[0]) {
@@ -273,6 +281,10 @@ CORE1_RAM_CD bool audioCommand(const uint8_t* c, const Disc& disc, State& st, Ou
                 r = error(st, SENSE_NO_MEDIUM);
             else
                 r = ((c[8] & 0x01) ? st.audio->resume() : st.audio->pause()) ? good(st) : error(st, SENSE_BAD_SEQUENCE);
+            return true;
+        case OP_MODE_SELECT_6:
+        case OP_MODE_SELECT_10:
+            r = modeSelect(c, st);
             return true;
         case OP_STOP_PLAY_SCAN:
             st.audio->stop();
@@ -356,16 +368,18 @@ CORE1_RAM_CD Reply modeSense(const uint8_t* c, const Disc& disc, State& st, Out&
         out.u8(changeable ? 0 : 5);  // read retry count
         out.zeros(4);
     }
-    if (st.audio && (page == 0x0E || page == 0x3F)) {  // audio control: both channels at full volume, fixed
+    if (st.audio && (page == 0x0E || page == 0x3F)) {  // audio control
         out.u8(0x0E);
         out.u8(14);
         out.u8(changeable ? 0 : 0x04);  // PLAY AUDIO finishes as soon as it has started
         out.zeros(3);
         out.u16(changeable ? 0 : 75);
-        for (uint8_t port = 1; port <= 2; ++port) {
-            out.u8(changeable ? 0 : port);  // the left channel, then the right
-            out.u8(changeable ? 0 : 0xFF);
-        }
+        // The outputs, left and right: what each plays, and its volume
+        const cd_audio::Volume v = pc == 0 ? st.audio->volume() : cd_audio::Volume{};
+        out.u8(changeable ? 0x03 : v.left_from);
+        out.u8(changeable ? 0xFF : v.left);
+        out.u8(changeable ? 0x03 : v.right_from);
+        out.u8(changeable ? 0xFF : v.right);
         out.zeros(4);
     }
     if (page == 0x2A || page == 0x3F) {  // CD capabilities and mechanical status
@@ -376,9 +390,11 @@ CORE1_RAM_CD Reply modeSense(const uint8_t* c, const Disc& disc, State& st, Out&
         out.u8(st.audio && !changeable ? 0x01 : 0);  // plays audio
         out.u8(0);  // no digital audio (READ CD)
         out.u8(changeable ? 0 : 0x29);  // a tray, eject, lock
-        out.u8(0);
+        const bool plays = st.audio && !changeable;
+        out.u8(plays ? 0x03 : 0);             // each side's volume and muting is its own
         out.u16(changeable ? 0 : SPEED_KBS);  // maximum read speed
-        out.zeros(4);                         // volume levels, buffer size
+        out.u16(plays ? 256 : 0);             // volume levels
+        out.u16(0);                           // buffer size
         out.u16(changeable ? 0 : SPEED_KBS);  // current read speed
         out.zeros(6);
     }
@@ -425,7 +441,10 @@ CORE1_RAM_CD void powerOn(State& state, const Disc& disc) {
     state.unit_attention = true;
     state.attention = SENSE_POWER_ON;
     state.media_event = disc.frames ? MEDIA_NEW : MEDIA_NO_CHANGE;
-    if (state.audio) state.audio->seek(0);
+    if (state.audio) {
+        state.audio->seek(0);
+        state.audio->setVolume(cd_audio::Volume{});
+    }
 }
 
 CORE1_RAM_CD void discChanged(State& state, const Disc& disc) {
@@ -531,11 +550,38 @@ CORE1_RAM_CD Reply execute(const uint8_t* c, const Disc& disc, State& st, uint8_
     }
 }
 
+CORE1_RAM_CD Reply parameters(const uint8_t* c, const uint8_t* d, size_t n, State& st) {
+    // The mode parameter header, any block descriptors (nothing in them to
+    // change), then the pages: only audio control's can be set.
+    const bool six = c[0] == OP_MODE_SELECT_6;
+    size_t at = six ? 4 : 8;
+    if (n < at) return error(st, SENSE_LIST_LENGTH);
+    at += six ? d[3] : be16(d + 6);
+    if (at > n) return error(st, SENSE_LIST_LENGTH);
+    bool set = false;
+    cd_audio::Volume v;
+    while (at < n) {
+        if (n - at < 2 || size_t(d[at + 1]) + 2 > n - at) return error(st, SENSE_LIST_LENGTH);
+        const uint8_t* p = d + at;
+        if ((p[0] & 0x3F) != 0x0E || p[1] != 14) return error(st, SENSE_BAD_PARAMETER);
+        v.left_from = p[8] & 0x03;
+        v.left = p[9];
+        v.right_from = p[10] & 0x03;
+        v.right = p[11];
+        set = true;
+        at += size_t(p[1]) + 2;
+    }
+    if (set) st.audio->setVolume(v);  // only once all of it was right
+    return good(st);
+}
+
 const char* name(uint8_t opcode) {
     switch (opcode) {
         case OP_TEST_UNIT_READY: return "TEST_UNIT_READY";
         case OP_REQUEST_SENSE: return "REQUEST_SENSE";
         case OP_INQUIRY: return "INQUIRY";
+        case OP_MODE_SELECT_6: return "MODE_SELECT_6";
+        case OP_MODE_SELECT_10: return "MODE_SELECT_10";
         case OP_MODE_SENSE_6: return "MODE_SENSE_6";
         case OP_START_STOP_UNIT: return "START_STOP";
         case OP_PREVENT_ALLOW: return "PREVENT_ALLOW";

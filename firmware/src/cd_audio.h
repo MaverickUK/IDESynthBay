@@ -36,8 +36,27 @@ struct Request {
     Mode mode;
 };
 
+// The audio control mode page's ports: which of the disc's channels each
+// output plays (bit 0 left, bit 1 right; both: their average; none: silence),
+// and how loud (255: as on the disc).
+struct Volume {
+    uint8_t left_from = 1, left = 255, right_from = 2, right = 255;
+    __attribute__((always_inline)) uint32_t pack() const {
+        return uint32_t(left_from) | uint32_t(left) << 8 | uint32_t(right_from) << 16 | uint32_t(right) << 24;
+    }
+    __attribute__((always_inline)) static Volume unpack(uint32_t v) {
+        return Volume{uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)};
+    }
+};
+constexpr uint32_t FULL_VOLUME = 1u | 255u << 8 | 2u << 16 | 255u << 24;  // Volume{}.pack()
+
 class Link {
 public:
+    // Set by core 1, taken at once by the player's interrupt.
+    __attribute__((always_inline)) void setVolume(const Volume& v) { volume_.store(v.pack(), relaxed); }
+    __attribute__((always_inline)) uint32_t packedVolume() const { return volume_.load(relaxed); }
+    __attribute__((always_inline)) Volume volume() const { return Volume::unpack(packedVolume()); }
+
     // ---- Core 1 (always inlined: an out-of-line copy would be in flash) ----
 
     __attribute__((always_inline)) void play(uint32_t start, uint32_t end) { post(Mode::Play, start, end, true, PLAYING, start); }
@@ -114,6 +133,7 @@ private:
     }
 
     std::atomic<uint32_t> seq_{0}, start_{0}, end_{0}, mode_{0}, generation_{0};
+    std::atomic<uint32_t> volume_{FULL_VOLUME};
     std::atomic<uint32_t> report_{uint32_t(NONE & 7) << 20};
     Status expected_ = NONE;  // core 1's
     uint32_t expected_at_ = 0;
@@ -232,6 +252,7 @@ public:
         uint32_t tail = tail_.load(relaxed);
         const uint32_t head = head_.load(std::memory_order_acquire);
         bool on = run_.load(relaxed);
+        if (const uint32_t v = link_.packedVolume(); v != volume_) setVolume(v);
         if (!on && !gain_ && bias_ == CENTRE && silent_ >= Upsampler::TAPS) {  // silence between tracks costs nothing
             for (size_t i = 0; i < samples * OVERSAMPLE; ++i) words[i] = uint32_t(CENTRE) << 16 | uint32_t(CENTRE);
             quiet_.store(true, relaxed);
@@ -260,6 +281,7 @@ public:
                 tail += 4;
                 left = s[0] * gain_ / FULL;
                 right = s[1] * gain_ / FULL;
+                if (!as_recorded_) mix(left, right);
             }
             silent_ = left || right ? 0 : silent_ + 1;
             up_.push(int16_t(left), int16_t(right), bias_, words);
@@ -281,6 +303,36 @@ public:
     uint32_t lowest() const { return lowest_; }  // the fewest bytes left in the ring while playing
 
 private:
+    // The new volume's four gains (each output from each channel), which mix() steps to.
+    void setVolume(uint32_t packed) {
+        volume_ = packed;
+        const Volume v = Volume::unpack(packed);
+        const uint8_t from[2] = {v.left_from, v.right_from}, level[2] = {v.left, v.right};
+        for (unsigned o = 0; o < 2; ++o) {
+            const int full = level[o] + (level[o] >> 7);  // 255 is 256: as recorded
+            for (unsigned c = 0; c < 2; ++c) target_[o][c] = !(from[o] & (1u << c)) ? 0 : (from[o] & 3) == 3 ? full / 2 : full;
+        }
+        as_recorded_ = false;
+    }
+
+    // One step a sample towards the volume asked for: at most 6 ms, no click.
+    void mix(int32_t& left, int32_t& right) {
+        bool there = true;
+        for (unsigned o = 0; o < 2; ++o)
+            for (unsigned c = 0; c < 2; ++c) {
+                int& g = mix_[o][c];
+                const int t = target_[o][c];
+                if (g != t) {
+                    g += g < t ? 1 : -1;
+                    there = false;
+                }
+            }
+        const int32_t l = left, r = right;
+        left = (l * mix_[0][0] + r * mix_[0][1]) / FULL;
+        right = (l * mix_[1][0] + r * mix_[1][1]) / FULL;
+        as_recorded_ = there && volume_ == FULL_VOLUME;
+    }
+
     static constexpr std::memory_order relaxed = std::memory_order_relaxed;
     static constexpr int FULL = 256, FADE = 4;  // 64 samples, 1.5 ms: pausing doesn't click
     enum class Phase : uint8_t { Idle, Restart, Active };
@@ -399,6 +451,9 @@ private:
     // render()'s
     Upsampler up_;
     int gain_ = 0;
+    uint32_t volume_ = FULL_VOLUME;
+    bool as_recorded_ = true;  // at full volume, nothing to work out
+    int target_[2][2] = {{FULL, 0}, {0, FULL}}, mix_[2][2] = {{FULL, 0}, {0, FULL}};
     unsigned silent_ = 0;  // samples of silence pushed in a row
     int bias_ = 0;
     unsigned bias_count_ = 0;

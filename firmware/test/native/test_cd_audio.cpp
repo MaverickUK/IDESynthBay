@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include "atapi_device.h"
 #include "cd_audio.h"
 #include "check.h"
 #include "cue_sheet.h"
@@ -305,6 +306,225 @@ TEST(cd_audio_mode_pages) {
     CHECK_EQ(r.data[12], 0);
 }
 
+namespace {
+// MODE SELECT(10)'s data with page 0Eh: the header, then the page.
+std::vector<uint8_t> volumeList(uint8_t from_l, uint8_t l, uint8_t from_r, uint8_t r) {
+    std::vector<uint8_t> v(24);
+    v[8] = 0x0E;
+    v[9] = 14;
+    v[10] = 4;
+    v[16] = from_l;
+    v[17] = l;
+    v[18] = from_r;
+    v[19] = r;
+    return v;
+}
+}  // namespace
+
+TEST(cd_mode_select_sets_the_volume) {
+    Rig rig;
+    mmc::State st;
+    st.audio = &rig.link;
+    const mmc::Disc disc = rig.d.disc();
+    const uint8_t p10[12] = {mmc::OP_MODE_SELECT_10, 0x10, 0, 0, 0, 0, 0, 0, 24};
+    Run r = run({mmc::OP_MODE_SELECT_10, 0x10, 0, 0, 0, 0, 0, 0, 24}, disc, st);
+    CHECK(r.reply.kind == mmc::Reply::Kind::Take);
+    CHECK_EQ(r.reply.bytes, 24);
+    auto send = [&](const std::vector<uint8_t>& v) { return mmc::parameters(p10, v.data(), v.size(), st).kind; };
+    CHECK(send(volumeList(1, 100, 2, 50)) == mmc::Reply::Kind::Good);
+    CHECK_EQ(rig.link.volume().left, 100);
+    CHECK_EQ(rig.link.volume().right, 50);
+    // MODE SENSE: current, changeable, default
+    r = run({mmc::OP_MODE_SENSE_10, 0, 0x0E, 0, 0, 0, 0, 0, 0xFF}, disc, st);
+    CHECK_EQ(r.data.size(), 24u);
+    CHECK_EQ(r.data[16], 1);
+    CHECK_EQ(r.data[17], 100);
+    CHECK_EQ(r.data[18], 2);
+    CHECK_EQ(r.data[19], 50);
+    // What MODE SENSE gives goes back as it is, as drivers do
+    CHECK(send(r.data) == mmc::Reply::Kind::Good);
+    CHECK_EQ(rig.link.volume().right, 50);
+    r = run({mmc::OP_MODE_SENSE_10, 0, 0x4E, 0, 0, 0, 0, 0, 0xFF}, disc, st);
+    CHECK_EQ(r.data[17], 0xFF);
+    CHECK_EQ(r.data[16], 0x03);
+    r = run({mmc::OP_MODE_SENSE_10, 0, 0x8E, 0, 0, 0, 0, 0, 0xFF}, disc, st);
+    CHECK_EQ(r.data[17], 0xFF);
+    CHECK_EQ(r.data[16], 1);
+    // Refused, changing nothing: another page, a list cut short, saving, too long
+    std::vector<uint8_t> bad = volumeList(1, 7, 2, 7);
+    bad[8] = 0x2A;
+    CHECK(send(bad) == mmc::Reply::Kind::Error);
+    CHECK_EQ(st.sense.asc, 0x26);
+    bad = volumeList(1, 7, 2, 7);
+    for (size_t n = 1; n < 24; ++n) {
+        if (n == 8) continue;  // a header alone is right
+        CHECK(mmc::parameters(p10, bad.data(), n, st).kind == mmc::Reply::Kind::Error);
+        CHECK_EQ(st.sense.asc, 0x1A);
+    }
+    bad[6] = 0xFF;  // descriptors longer than the list
+    CHECK(send(bad) == mmc::Reply::Kind::Error);
+    CHECK(run({mmc::OP_MODE_SELECT_10, 0x11, 0, 0, 0, 0, 0, 0, 24}, disc, st).reply.kind == mmc::Reply::Kind::Error);
+    CHECK(run({mmc::OP_MODE_SELECT_10, 0x10, 0, 0, 0, 0, 0, 2, 0}, disc, st).reply.kind == mmc::Reply::Kind::Error);
+    CHECK(isGood(run({mmc::OP_MODE_SELECT_10, 0x10}, disc, st)));
+    CHECK_EQ(rig.link.volume().left, 100);
+    // MODE SELECT(6), with a block descriptor
+    const uint8_t p6[12] = {mmc::OP_MODE_SELECT_6, 0x10, 0, 0, 28};
+    std::vector<uint8_t> six(28);
+    six[3] = 8;
+    const std::vector<uint8_t> page = volumeList(3, 9, 0, 8);
+    std::memcpy(&six[12], &page[8], 16);
+    CHECK(run({mmc::OP_MODE_SELECT_6, 0x10, 0, 0, 28}, disc, st).reply.kind == mmc::Reply::Kind::Take);
+    CHECK(mmc::parameters(p6, six.data(), six.size(), st).kind == mmc::Reply::Kind::Good);
+    CHECK_EQ(rig.link.volume().left_from, 3);
+    CHECK_EQ(rig.link.volume().right_from, 0);
+    // A reset: full volume again
+    mmc::powerOn(st, disc);
+    CHECK_EQ(rig.link.packedVolume(), FULL_VOLUME);
+    CHECK_EQ(Volume{}.pack(), FULL_VOLUME);
+}
+
+// The same through the drive's registers: whole, in small blocks, by DMA, cut short.
+TEST(cd_mode_select_through_the_drive) {
+    for (int way = 0; way < 4; ++way) {
+        const uint16_t limit = way == 1 ? 10 : 0xFFFE;
+        const bool dma = way == 2, table = way == 3;
+        const IdentifyInfo info{"CD", "1", "1", 1200, 3, uint8_t(dma ? 2 : NO_DMA)};
+        atapi::Device dev(info);
+        Link link;
+        dev.setAudio(&link, nullptr);
+        using ata::Reg;
+        auto start = [&](uint8_t op, uint8_t length) {
+            const uint8_t p[12] = {op, 0x10, 0, 0, 0, 0, 0, 0, length};
+            dev.write(Reg::Device, 0xA0);
+            dev.write(Reg::ErrorFeatures, dma ? 1 : 0);
+            dev.write(Reg::LbaMid, uint8_t(limit));
+            dev.write(Reg::LbaHigh, uint8_t(limit >> 8));
+            dev.write(Reg::StatusCommand, atapi::CMD_PACKET);
+            while (dev.commandQueued()) dev.runQueuedCommand();
+            for (unsigned i = 0; i < 6; ++i) dev.write(Reg::Data, uint16_t(p[2 * i] | p[2 * i + 1] << 8));
+            CHECK(dev.commandQueued());
+            dev.runQueuedCommand();
+        };
+        start(mmc::OP_TEST_UNIT_READY, 0);  // the unit attention
+        const std::vector<uint8_t> v = volumeList(1, 80, 2, 81);
+        start(mmc::OP_MODE_SELECT_10, 24);
+        CHECK(!dev.idle());
+        size_t at = 0;
+        unsigned blocks = 0;
+        while (at < v.size()) {
+            ++blocks;
+            CHECK_EQ(dev.read(Reg::AltStatusDevCtrl), ata::ST_DRDY | ata::ST_DRQ);
+            CHECK_EQ(dev.read(Reg::SectorCount), 0);  // data, from the host
+            CHECK_EQ(dev.intrq(), !dma);
+            if (dma) {
+                ata::DmaBurst b;
+                uint16_t* dest;
+                uint16_t left;
+                CHECK(!dev.dataOutRemaining(dest, left));
+                CHECK(dev.dmaBurstReady(b));
+                CHECK(b.from == nullptr);
+                CHECK_EQ(b.count, 12);
+                std::memcpy(b.to, v.data(), 24);
+                at += 24;
+                dev.dmaBurstDone();
+            } else if (table) {
+                uint16_t* dest;
+                uint16_t left;
+                CHECK(dev.dataOutRemaining(dest, left));
+                CHECK_EQ(left, 12);
+                std::memcpy(dest, v.data(), 24);
+                at += 24;
+                dev.consumeRead(Reg::StatusCommand);
+                dev.consumeDataOut(left);
+            } else {
+                const unsigned n = unsigned(dev.read(Reg::LbaMid) | dev.read(Reg::LbaHigh) << 8);
+                CHECK(n <= limit && n > 0);
+                CHECK(dev.transferring());
+                dev.read(Reg::StatusCommand);
+                for (unsigned i = 0; i < n; i += 2, at += 2) dev.write(Reg::Data, uint16_t(v[at] | v[at + 1] << 8));
+            }
+            CHECK(dev.read(Reg::AltStatusDevCtrl) & ata::ST_BSY);
+            CHECK(!dev.intrq());
+            CHECK(dev.commandQueued());
+            dev.runQueuedCommand();
+        }
+        CHECK_EQ(blocks, way == 1 ? 3u : 1u);
+        CHECK(dev.intrq());
+        CHECK_EQ(dev.read(Reg::SectorCount), atapi::IR_COD | atapi::IR_IO);
+        CHECK_EQ(dev.read(Reg::StatusCommand), ata::ST_DRDY);
+        CHECK(dev.idle());
+        CHECK_EQ(link.volume().left, 80);
+        CHECK_EQ(link.volume().right, 81);
+        // Given up half way: a new command, a reset. Nothing changes, and the drive goes on.
+        start(mmc::OP_MODE_SELECT_10, 24);
+        if (!dma) dev.write(Reg::Data, 0xFFFF);
+        start(mmc::OP_TEST_UNIT_READY, 0);
+        CHECK_EQ(dev.read(Reg::StatusCommand), ata::ST_DRDY);
+        start(mmc::OP_MODE_SELECT_10, 24);
+        dev.write(Reg::AltStatusDevCtrl, ata::DC_SRST);
+        dev.write(Reg::AltStatusDevCtrl, 0);
+        CHECK(dev.idle());
+        CHECK_EQ(link.volume().left, 80);
+        start(mmc::OP_MODE_SELECT_10, 7);  // too short for its header, and an odd length
+        if (dma) {
+            ata::DmaBurst b;
+            CHECK(dev.dmaBurstReady(b));
+            dev.dmaBurstDone();
+        } else {
+            for (int i = 0; i < 4; ++i) dev.write(Reg::Data, 0);
+        }
+        dev.runQueuedCommand();
+        CHECK_EQ(dev.read(Reg::StatusCommand), ata::ST_DRDY | ata::ST_ERR);
+    }
+}
+
+TEST(cd_player_volume) {
+    Rig rig;
+    // A disc of one steady level, left 8000, right -4000
+    auto steady = [](uint64_t, void* data, size_t bytes) {
+        for (size_t i = 0; i < bytes; i += 4) {
+            const int16_t s[2] = {8000, -4000};
+            std::memcpy(static_cast<uint8_t*>(data) + i, s, 4);
+        }
+        return true;
+    };
+    int biggest_step = 0, last = CENTRE;
+    auto play = [&](double& left, double& right) {
+        double l = 0, r = 0;
+        for (int i = 0; i < 40; ++i) {
+            for (int k = 0; k < 3; ++k) rig.player.service(steady);
+            rig.render();
+            for (uint32_t w : rig.out) {
+                const int v = int(w & 0xFFFF);
+                if (std::abs(v - last) > biggest_step) biggest_step = std::abs(v - last);
+                last = v;
+                if (i >= 30) l += v - CENTRE, r += int(w >> 16) - CENTRE;
+            }
+        }
+        left = l / (10 * 512) / SWING * 32768;
+        right = r / (10 * 512) / SWING * 32768;
+    };
+    double l, r;
+    rig.link.play(300, 1000);
+    play(l, r);
+    CHECK(std::fabs(l - 8000) < 5 && std::fabs(r + 4000) < 5);
+    biggest_step = 0;
+    rig.link.setVolume(Volume{1, 128, 2, 0});
+    play(l, r);
+    CHECK(std::fabs(l - 8000.0 * 129 / 256) < 5 && std::fabs(r) < 5);
+    rig.link.setVolume(Volume{2, 255, 1, 255});  // swapped
+    play(l, r);
+    CHECK(std::fabs(l + 4000) < 5 && std::fabs(r - 8000) < 5);
+    rig.link.setVolume(Volume{3, 255, 0, 255});  // both on the left, the right muted
+    play(l, r);
+    CHECK(std::fabs(l - 2000) < 5 && std::fabs(r) < 5);
+    rig.link.setVolume(Volume{});
+    play(l, r);
+    CHECK(std::fabs(l - 8000) < 5 && std::fabs(r + 4000) < 5);
+    CHECK(biggest_step <= 3);  // of 1,134: no clicks
+    CHECK_EQ(rig.player.underruns(), 0u);
+}
+
 // Every sample of a play reaches the PWM in order: with the filter taken out
 // by comparing against the same samples pushed through one of our own.
 TEST(cd_player_plays_every_sample) {
@@ -486,6 +706,9 @@ void run_cd_audio_tests() {
     RUN(cd_audio_commands_without_an_output);
     RUN(cd_audio_commands);
     RUN(cd_audio_mode_pages);
+    RUN(cd_mode_select_sets_the_volume);
+    RUN(cd_mode_select_through_the_drive);
+    RUN(cd_player_volume);
     RUN(cd_player_plays_every_sample);
     RUN(cd_player_rides_out_a_slow_card);
     RUN(cd_player_read_errors);

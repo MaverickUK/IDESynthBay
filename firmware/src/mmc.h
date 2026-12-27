@@ -27,6 +27,7 @@ constexpr uint32_t FRAME_BYTES = 2048;
 constexpr uint8_t OP_TEST_UNIT_READY = 0x00;
 constexpr uint8_t OP_REQUEST_SENSE = 0x03;
 constexpr uint8_t OP_INQUIRY = 0x12;
+constexpr uint8_t OP_MODE_SELECT_6 = 0x15;
 constexpr uint8_t OP_MODE_SENSE_6 = 0x1A;
 constexpr uint8_t OP_START_STOP_UNIT = 0x1B;
 constexpr uint8_t OP_PREVENT_ALLOW = 0x1E;
@@ -42,6 +43,7 @@ constexpr uint8_t OP_PLAY_AUDIO_MSF = 0x47;
 constexpr uint8_t OP_GET_EVENT_STATUS = 0x4A;
 constexpr uint8_t OP_PAUSE_RESUME = 0x4B;
 constexpr uint8_t OP_STOP_PLAY_SCAN = 0x4E;
+constexpr uint8_t OP_MODE_SELECT_10 = 0x55;
 constexpr uint8_t OP_MODE_SENSE_10 = 0x5A;
 constexpr uint8_t OP_PLAY_AUDIO_12 = 0xA5;
 constexpr uint8_t OP_READ_12 = 0xA8;
@@ -66,6 +68,8 @@ constexpr Sense SENSE_READ_ERROR{KEY_MEDIUM_ERROR, 0x11, 0x00};   // unrecovered
 constexpr Sense SENSE_BAD_OPCODE{KEY_ILLEGAL_REQUEST, 0x20, 0x00};  // invalid command operation code
 constexpr Sense SENSE_BAD_LBA{KEY_ILLEGAL_REQUEST, 0x21, 0x00};     // logical block address out of range
 constexpr Sense SENSE_BAD_FIELD{KEY_ILLEGAL_REQUEST, 0x24, 0x00};   // invalid field in the packet
+constexpr Sense SENSE_LIST_LENGTH{KEY_ILLEGAL_REQUEST, 0x1A, 0x00};   // parameter list length error
+constexpr Sense SENSE_BAD_PARAMETER{KEY_ILLEGAL_REQUEST, 0x26, 0x00};  // invalid field in the parameter list
 constexpr Sense SENSE_BAD_SEQUENCE{KEY_ILLEGAL_REQUEST, 0x2C, 0x00};  // command sequence error: nothing to pause
 constexpr Sense SENSE_WRONG_TRACK{KEY_ILLEGAL_REQUEST, 0x64, 0x00};   // illegal mode for this track
 constexpr Sense SENSE_NO_SAVING{KEY_ILLEGAL_REQUEST, 0x39, 0x00};   // saving parameters not supported
@@ -108,9 +112,10 @@ struct Reply {
         Data,   // `bytes` bytes of reply in the caller's buffer, then done
         Read,   // `frames` frames from frame `lba`, then done
         Error,  // CHECK CONDITION with `state.sense`
+        Take,   // `bytes` bytes from the host, for parameters()
     };
     Kind kind;
-    uint16_t bytes;  // Data
+    uint16_t bytes;  // Data, Take
     uint32_t lba;    // Read
     uint32_t frames;
 };
@@ -123,6 +128,13 @@ constexpr size_t MAX_REPLY = 4 + 100 * 8;
 // at least MAX_REPLY), cut to the packet's allocation length. Updates
 // `state`: the sense data, and any unit attention or media event reported.
 Reply execute(const uint8_t packet[PACKET_BYTES], const Disc& disc, State& state, uint8_t* buffer, size_t size);
+
+// The most execute() asks for with Take.
+constexpr size_t MAX_PARAMETERS = 256;
+
+// Finishes a packet execute() answered with Take, once its `bytes` bytes are
+// in `data`: Good or Error.
+Reply parameters(const uint8_t packet[PACKET_BYTES], const uint8_t* data, size_t bytes, State& state);
 
 // The frames a read covers, from its packet (READ(10), READ(12)): for the trace.
 uint32_t readLength(const uint8_t packet[PACKET_BYTES]);

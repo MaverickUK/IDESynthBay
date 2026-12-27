@@ -91,11 +91,17 @@ public:
     }
     void consumeDataWords(uint16_t n);
 
-    // The command packet as a data-out block, for a bus program that takes data
+    // The command packet, or a packet's data from the host, as a data-out block, for a bus program that takes data
     // writes by DMA (the register table; as ata::Device's): where its next words
-    // go, then consumeDataOut(n), which queues the packet once it's whole.
+    // go, then consumeDataOut(n), which queues the packet (or the data) once it's whole.
     __attribute__((always_inline)) bool dataOutRemaining(uint16_t*& dest, uint16_t& left) {
-        if (notSelected() || !receiving_packet_ || !(status_ & ata::ST_DRQ)) return false;
+        if (notSelected() || !(status_ & ata::ST_DRQ) || dma_out_) return false;
+        if (receiving_data_) {
+            dest = reply_ + take_at_;
+            left = uint16_t(take_block_ - take_at_);
+            return true;
+        }
+        if (!receiving_packet_) return false;
         dest = reinterpret_cast<uint16_t*>(packet_) + packet_words_;
         left = uint16_t(mmc::PACKET_BYTES / 2 - packet_words_);
         return true;
@@ -104,10 +110,10 @@ public:
 
     void write(Reg reg, uint16_t value);
 
-    // A Command write, and (here also) a command packet's last word: queued
+    // A Command write, and (here also) a command packet's or its data's last word: queued
     // under BSY, then run as core 1's next job.
     void queueCommand(uint8_t command);
-    bool commandQueued() const { return command_queued_ || packet_queued_; }
+    __attribute__((always_inline)) bool commandQueued() const { return command_queued_ || packet_queued_ || data_queued_; }
     void runQueuedCommand();
 
     void setReadAhead(bool on) { read_ahead_ = on; }
@@ -147,8 +153,8 @@ public:
     // from the next. A reset ends anything under way, so it comes soon.
     __attribute__((always_inline)) bool discIdle() const { return idle(); }  // the name hdcd::Device gives it
     __attribute__((always_inline)) bool idle() const {
-        return commands_started_ == commands_completed_ && !command_queued_ && !packet_queued_ &&
-               !receiving_packet_ && !fetch_pending_ && !data_ && !(status_ & ata::ST_BSY);
+        return commands_started_ == commands_completed_ && !command_queued_ && !packet_queued_ && !data_queued_ &&
+               !receiving_packet_ && !receiving_data_ && !fetch_pending_ && !data_ && !(status_ & ata::ST_BSY);
     }
     // Core 1, when idle(): the disc is now `total_sectors` long (0: none),
     // with these tracks (nullptr: the data alone), which the host learns as a
@@ -176,7 +182,7 @@ public:
     // PACKET counts as started once its packet is in.
     const CommandInfo& lastCommand() const { return last_; }
     // A PIO DRQ block (core 1 then only serves the bus); not a DMA one.
-    bool transferring() const { return !dma_ && (data_ != nullptr || receiving_packet_); }
+    __attribute__((always_inline)) bool transferring() const { return !dma_ && (data_ != nullptr || receiving_packet_ || receiving_data_); }
     uint32_t discFrames() const { return disc_.frames; }
     const mmc::Sense& sense() const { return mmc_.sense; }
 
@@ -190,6 +196,10 @@ private:
     void startPacket();
     void packetWordsIn(uint8_t words);  // of the command packet: queued once it's whole
     void runPacket();
+    void finishPacket(const mmc::Reply& r);  // its status phase: good, or its error
+    void takeBlock();           // DRQ for the next block of a packet's data from the host
+    void dataWordsIn(uint16_t words);  // of it: queued once the block's whole
+    __attribute__((always_inline)) void dropDataOut() { receiving_data_ = data_queued_ = dma_out_ = false; }
     void setFeatures();
     void abortWithSignature();  // IDENTIFY DEVICE and READ SECTORS: not a hard disk
     void completeNoData();      // an ATA command's success, with an interrupt
@@ -239,6 +249,13 @@ private:
     alignas(uint16_t) uint8_t packet_[mmc::PACKET_BYTES] = {};  // aligned: DMA writes it by words
     bool packet_queued_ = false;     // all in: BSY until runQueuedCommand()
     bool packet_command_ = false;    // the data-in belongs to a packet (blocks, interrupt reason)
+    // A packet's data from the host (mmc::Reply::Take), into reply_, in words
+    bool receiving_data_ = false;    // DRQ for a block of it
+    bool data_queued_ = false;       // the block's in: BSY until runQueuedCommand()
+    bool dma_out_ = false;           // it comes by DMA: no DRQ block
+    uint16_t take_bytes_ = 0;        // all there is
+    uint16_t take_at_ = 0;           // words in
+    uint16_t take_block_ = 0;        // ...and where this block ends
     uint16_t limit_ = 0;             // the most bytes the host takes per DRQ block
     const uint16_t* buf_ = nullptr;  // what's being sent: one of sectors_, or reply_
     uint16_t buf_bytes_ = 0;         // its length in bytes

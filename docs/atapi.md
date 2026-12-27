@@ -41,9 +41,10 @@ Disc reads now fetch the next 512-byte sector into a second buffer while the hos
 PCB rev 0.4 plays a CUE sheet's audio tracks to its CD audio header, for the sound card's CD input (0.37.0-dev.12). All tracks must be in one BIN: with a file per track, or a sheet `cue_sheet::listTracks` refuses, the disc shows its data alone and the console says why (`# no audio tracks: ...`).
 
 - **Commands** (`mmc.cpp`): READ TOC lists every track; PLAY AUDIO(10) and (12), PLAY AUDIO MSF, PAUSE/RESUME, STOP PLAY/SCAN, and READ SUB-CHANNEL's position and audio status. SEEK, START STOP UNIT's stop, RESET# and a disc change end a play. A soft reset or DEVICE RESET doesn't, nor does a data read (on a real drive the head would have to leave the music; here nothing does). Reading an audio track as data is refused (64h).
-- **Not offered:** MODE SELECT, so the host can't set the volume (mode page 0Eh says full, not changeable; use the sound card's mixer), READ CD (audio as data), SCAN, PLAY AUDIO TRACK/INDEX.
+- **Volume** (0.37.0-dev.13): MODE SELECT(6) and (10) set mode page 0Eh, each output's volume (0-255, linear) and which of the disc's channels it plays (left, right, both or none). Other pages are refused. RESET# puts it back to full. The page comes from the host as a data-out phase (`mmc::Reply::Take`, then `mmc::parameters`), up to 256 bytes, by PIO or DMA. The console prints `AUDIO volume ...` at each change.
+- **Not offered:** READ CD (audio as data), SCAN, PLAY AUDIO TRACK/INDEX.
 - **Playing** (`cd_audio.h`, `audio_out.cpp`): core 0 reads the BIN ahead, 4 KB at most per millisecond, into a 64 KB ring (0.37 s). An interrupt every 2.9 ms turns samples into PWM levels: four per sample through a 32-tap filter, with noise shaping, 1,134 steps at 176.4 kHz (0.02% slow). Full scale is 2 V peak to peak at the pin.
-- **`s`:** `audio=` the status code (11 playing, 12 paused, 13 finished, 14 failed, 15 none), `audio_underruns` (gaps heard), `audio_lowest` (the fewest bytes the ring has held while playing), `audio_irq_us` (the interrupt's longest). `AUDIO` lines follow each play, pause and stop.
+- **`s`:** `audio=` the status code (11 playing, 12 paused, 13 finished, 14 failed, 15 none), `audio_underruns` (gaps heard), `audio_lowest` (the fewest bytes the ring has held while playing), `audio_volume` (left/right), `audio_irq_us` (the interrupt's longest). `AUDIO` lines follow each play, pause and stop.
 
 ## Changing discs (0.30.0-dev.7)
 
@@ -236,7 +237,7 @@ Find out what it takes for the drive to be an IDE CD-ROM drive serving a data IS
 - Read-only. The disc is chosen at boot, with no disc changes while running.
 
 **Out of scope for now**
-- Audio beyond [CD audio](#cd-audio): a BIN per track, volume (MODE SELECT), READ CD (raw sectors), CD-Text, other subchannel data.
+- Audio beyond [CD audio](#cd-audio): a BIN per track, READ CD (raw sectors), CD-Text, other subchannel data.
 - Mode 2 and XA sectors, multisession discs, DVDs, writing.
 - DMA, and PIO faster than what the hard disk build offers.
 - A hard disk and a CD together (devices 0 and 1), and swapping discs while running.

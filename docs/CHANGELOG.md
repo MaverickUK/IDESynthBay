@@ -4,6 +4,18 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.13] - 2026-12-27 (branch `cd-audio`)
+
+### Added
+- **The host can set the CD volume:** MODE SELECT(6) and (10) with the audio control page (0Eh), each side's volume and which channel it plays; MODE SENSE gives it back, and page 2Ah says 256 levels. Changes ramp over 6 ms at most, so they don't click. RESET# puts it back to full.
+- **Data from the host for a packet** (`mmc::Reply::Take`): up to 256 bytes into the CD-ROM's reply buffer, by PIO in blocks of the host's byte count, by the register table's data-out DMA, or by multiword DMA. The way in for the control program too ([windows-control.md](windows-control.md)).
+- Console `AUDIO volume` lines, and `audio_volume` in `s`.
+
+### Tested
+- Native tests: 116,493 checks, 0 failures. Simulation: 605 passed.
+- **On the Packard Bell (Windows 95, AWE32):** Windows set the volume five times, all taken (153 of 255 each side in Media Player, 150 as Monkey Island's track 15 started); none was refused, as they were in dev.12. Volume Control's CD slider works too; it most likely moves the AWE32's own mixer, as no request to the drive came with it. Left and right are the right way round since the audio cable was turned. No gaps or read errors.
+- **Owed:** as dev.8, the speed run and core 1's layout.
+
 ## [0.37.0-dev.12] - 2026-12-27 (branch `cd-audio`)
 
 ### Added

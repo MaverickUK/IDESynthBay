@@ -161,6 +161,14 @@ void stopOutput() {
 void stop();
 
 void serviceCd() {
+    static uint32_t shown_volume = cd_audio::FULL_VOLUME;
+    if (const uint32_t packed = s_link.packedVolume(); packed != shown_volume) {  // MODE SELECT, or a reset
+        shown_volume = packed;
+        const cd_audio::Volume v = cd_audio::Volume::unpack(packed);
+        static const char* const FROM[] = {"muted", "left", "right", "both"};
+        Serial.printf("AUDIO volume left=%u right=%u from=%s,%s\n", v.left, v.right, FROM[v.left_from & 3],
+                      FROM[v.right_from & 3]);
+    }
     if (!s_tracks) {  // nothing to play: requests are only stops
         cd_audio::Request r;
         if (s_link.take(r)) s_link.report(cd_audio::NONE, r.start);
@@ -282,8 +290,9 @@ void setDisc(const CdTracks* tracks) {
 void printStats() {
     if (!board::rev04()) return;
     const cd_audio::Status status = s_link.reported();
-    Serial.printf(" audio=%02x audio_tracks=%u audio_plays=%lu", unsigned(status), s_tracks ? s_tracks->count : 0u,
-                  (unsigned long)s_plays);
+    const cd_audio::Volume v = s_link.volume();
+    Serial.printf(" audio=%02x audio_tracks=%u audio_plays=%lu audio_volume=%u/%u", unsigned(status),
+                  s_tracks ? s_tracks->count : 0u, (unsigned long)s_plays, v.left, v.right);
     if (!s_out) return;
     const cd_audio::Player& p = s_out->player;
     Serial.printf(" audio_at=%lu audio_underruns=%lu audio_read_errors=%lu audio_lowest=%ld/%lu audio_irq_us=%lu",
