@@ -85,7 +85,8 @@ class Table:
         self.block.on_cycle = self.dma
         self.latency = dma_latency
         self.words = list(block_words or [])
-        self.stream = DmaToTx(self.d, self.words + [SPARE], latency=dma_latency) if self.words else None
+        self.spares = 8 if len(self.words) <= 8 else 1  # table_rules::spareWords
+        self.stream = DmaToTx(self.d, self.words + [SPARE] * self.spares, latency=dma_latency) if self.words else None
         self._busy_wait = None
         self.busy_written_at = None
 
@@ -99,7 +100,7 @@ class Table:
 
     def host_done(self) -> bool:
         """What core 1 checks: the stream done and only the spare word left."""
-        return self.stream is not None and not self.stream.busy and len(self.d.tx_fifo) <= 1
+        return self.stream is not None and not self.stream.busy and len(self.d.tx_fifo) <= self.spares
 
     def dma(self, block):
         if self.stream is None:
@@ -519,3 +520,79 @@ def test_status_after_a_command_is_on_dd_within_30_ns_of_its_strobe(programs, ho
     assert all(r.read_value is not None and r.read_value & 0xFF == 0x50 for r in reads)
     late = [r.rise_ns - r.fall_ns - r.data_setup_ns for r in reads]
     assert max(late) <= 30, late
+
+
+# ---- A CD-ROM's blocks: a 6-word command packet out, data in of any length ----------
+
+CD_HOSTS = {"mode0-no-wait": NO_WAIT[0], "piix": PIIX, **{f"mode{m}": ALL_MODES[m] for m in ALL_MODES}}
+
+
+@pytest.mark.parametrize("timing", CD_HOSTS.values(), ids=CD_HOSTS)
+def test_a_command_packet_lands_whole_then_status_shows_busy(programs, write_programs, timing):
+    table = Table(programs)
+    writes = Writes(write_programs, table, data_block=6)
+    packet = [0x0028, 0x0000, 0x1000, 0x0000, 0x0001, 0x0000]  # READ(10)
+    accesses = [Access(True, "CMD", 0, w, hold_cs=True) for w in packet[:-1]] + [Access(True, "CMD", 0, packet[-1])]
+    accesses += [Access(False, "CTL", 6), Access(False, "CMD", 7)]
+    run = run_host(table.block, idle_core1(), accesses, timing=timing, observers=(writes.block,))
+    assert not run.errors
+    assert writes.buffer == packet
+    assert [r.read_value & 0xFF for r in run.results[-2:]] == [0xD0, 0xD0]
+
+
+@pytest.mark.parametrize("words", [1, 4, 6, 7, 8, 9, 18])
+@pytest.mark.parametrize("timing", CD_HOSTS.values(), ids=CD_HOSTS)
+def test_a_short_data_block_reads_right_then_status_shows_busy(programs, timing, words):
+    # Shorter than D's FIFO, just about it, and an INQUIRY's 36 bytes
+    data = sector(7)[:words]
+    table = Table(programs, block_words=data)
+    # Status polls first, as the FIFO fills (startDataIn waits for that before DRQ)
+    reads = [Access(False, "CTL", 6)] * 3 + [Access(False, "CMD", 0) for _ in data]
+    reads += [Access(False, "CTL", 6), Access(False, "CMD", 7)]
+    run = run_host(table.block, idle_core1(), reads, timing=timing)
+    assert not run.errors
+    # Never BSY before the data: Windows 95 reset the CD-ROM when it was (27 Dec 2026)
+    assert [r.read_value & 0xFF for r in run.results[:3]] == [0x50] * 3
+    assert [r.read_value for r in run.results[3:3 + words]] == data
+    assert [r.read_value & 0xFF for r in run.results[-2:]] == [0xD0, 0xD0]
+    assert table.host_done()
+
+
+# ---- A register written and read straight back -----------------------------------
+
+class EchoedWrites(Writes):
+    """Block 1 with core 1 putting each write of a register that reads back
+    (2-6) into the table `latency_ns` after it arrives: its write interrupt
+    (ide_table.cpp's writeArrived), or without that a pass of its main loop."""
+
+    def __init__(self, write_programs, table: Table, latency_ns: float):
+        super().__init__(write_programs, table)
+        self.latency_cycles = int(latency_ns * 1000 / CYCLE_PS)
+        self.due: list[tuple[int, int, int]] = []
+
+    def dma(self, block):
+        before = len(self.ring)
+        super().dma(block)
+        for sample in self.ring[before:]:
+            kind, addr, value = decode_write(sample)
+            if kind == "CMD" and 2 <= addr <= 6:
+                self.due.append((block.cycle + self.latency_cycles, addr, value & 0xFF))
+        while self.due and self.due[0][0] <= block.cycle:
+            _, addr, value = self.due.pop(0)
+            self.table.load({("CMD", addr): value})
+
+
+# OAKCDROM.SYS after the CD-ROM's reset: LBA Mid read, 55h written, read back,
+# and the drive dropped if it isn't 55h (27 Dec 2026).
+OAK_CHECK = [Access(False, "CMD", 4), Access(True, "CMD", 4, 0x55), Access(False, "CMD", 4)]
+
+
+@pytest.mark.parametrize("timing", [NO_WAIT[0], PIIX], ids=["mode0-no-wait", "piix"])
+@pytest.mark.parametrize("latency_ns, want", [(450, 0x55), (2000, 0x14)], ids=["interrupt", "main-loop"])
+def test_a_register_written_reads_straight_back(programs, write_programs, timing, latency_ns, want):
+    table = Table(programs, registers={**REGISTERS, ("CMD", 4): 0x14, ("CMD", 5): 0xEB})
+    writes = EchoedWrites(write_programs, table, latency_ns)
+    run = run_host(table.block, idle_core1(), OAK_CHECK, timing=timing, observers=(writes.block,))
+    assert not run.errors
+    assert run.results[0].read_value & 0xFF == 0x14
+    assert run.results[2].read_value & 0xFF == want  # a pass behind, the driver gave up on the drive

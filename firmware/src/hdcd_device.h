@@ -102,6 +102,17 @@ public:
             hd_.consumeDataWords(n);
     }
 
+    // A data-out block: the disk's sector, or the CD-ROM's command packet.
+    __attribute__((always_inline)) bool dataOutRemaining(uint16_t*& dest, uint16_t& left) {
+        return cdSelected() ? cd_.dataOutRemaining(dest, left) : hd_.dataOutRemaining(dest, left);
+    }
+    __attribute__((always_inline)) void consumeDataOut(uint16_t n) {
+        if (cdSelected())
+            cd_.consumeDataOut(n);
+        else
+            hd_.consumeDataOut(n);
+    }
+
     // Both devices see every write; a Command write is run by the one selected
     // (and EXECUTE DEVICE DIAGNOSTIC by both).
     void write(Reg reg, uint16_t value);
@@ -166,7 +177,7 @@ public:
 
     // ---- The CD-ROM's disc (atapi::Device's) ---------------------------------
 
-    bool discIdle() const { return cd_on_ && cd_.idle(); }
+    __attribute__((always_inline)) bool discIdle() const { return cd_on_ && cd_.idle(); }
     void changeDisc(uint32_t total_sectors) {
         if (cd_on_) cd_.changeDisc(total_sectors);
     }

@@ -172,6 +172,10 @@ constexpr uint32_t WAKE_BUSY_US = 50;
 // the next block could be wanted at once, and it would wait forever.
 constexpr uint32_t DATA_OUT_BSY_US = 10;
 
+// The register table: BSY for at least this long after every command and every
+// block, either way, for the same reason (table_rules.h).
+constexpr uint32_t TABLE_BSY_US = 10;
+
 // The BB48's LED is the drive's activity light: lit while a command runs, and
 // for at least this long, so a command of a few microseconds still shows.
 constexpr uint32_t LED_MIN_MS = 25;

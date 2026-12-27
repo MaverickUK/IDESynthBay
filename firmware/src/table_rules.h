@@ -1,0 +1,63 @@
+// Two rules of the register table (docs/register-table.md), apart from its
+// PIO and DMA so the native tests can check them. Pure C++; core 1, inlined.
+#pragma once
+
+#include <cstdint>
+
+namespace table_rules {
+
+// ---- Busy for a while after every command and block ------------------------------
+//
+// A host may read Status straight after a block's last word, and then wait for
+// the interrupt that says the next block is ready. That read clears INTRQ. A
+// real drive is still busy then, so it clears nothing; ours, with the next
+// sectors already in RAM, could be ready within a microsecond, and the read
+// cleared the new interrupt before the PC had taken it: both then waited for
+// good (the Packard Bell, 27 Dec 2026: READ MULTIPLE stopped after one block).
+// cfg::DATA_OUT_BSY_US is the same rule for blocks the host writes.
+class BusyHold {
+public:
+    __attribute__((always_inline)) void start(uint32_t now_us) {
+        since_us_ = now_us;
+        on_ = true;
+    }
+    // Whether Status must still show BSY.
+    __attribute__((always_inline)) bool holding(uint32_t now_us, uint32_t hold_us) {
+        if (on_ && now_us - since_us_ >= hold_us) on_ = false;
+        return on_;
+    }
+
+private:
+    uint32_t since_us_ = 0;
+    bool on_ = false;
+};
+
+// ---- Spare words after a data-in block -------------------------------------------
+//
+// The stream's DMA channel ends, and writes BSY to Status, once its last word
+// is in D's 8-word FIFO: with one spare word after the block, 7 words before
+// the host has read it all, when it no longer looks at Status. A block of 7
+// words or fewer fitted whole, so BSY replaced DRQ before the host had read
+// anything: Windows 95 found BSY at the interrupt and reset the CD-ROM for
+// every 14-byte REQUEST SENSE (27 Dec 2026). A short block gets a FIFO's worth
+// of spares, so the channel ends as the host takes its last word.
+constexpr uint32_t FIFO_WORDS = 8;
+__attribute__((always_inline)) constexpr uint32_t spareWords(uint32_t count) { return count <= FIFO_WORDS ? FIFO_WORDS : 1; }
+
+// ---- A register written and read straight back -----------------------------------
+//
+// The table answers from what core 1 last published, a pass of its loop behind
+// the host's writes. A host that writes a register and reads it back at once
+// (OAKCDROM.SYS writes 55h to LBA Mid and drops the drive if it reads anything
+// else, 27 Dec 2026) must see what it wrote, so an interrupt puts these
+// writes in the table as they arrive.
+//
+// Which register a write sample (ide_table_write.pio's W) sets that reads back
+// as written: 2-6 (Sector Count to Device), else 0. Not Error (written as
+// Features), Status (written as Command), the data or the control block.
+__attribute__((always_inline)) constexpr unsigned readsBack(uint32_t sample) {
+    const unsigned address = (sample >> 16) & 0x1F;  // DA2-0, CS0#, CS1#: 16-23 is the command block
+    return address >= 18 && address <= 22 ? address - 16 : 0;
+}
+
+}  // namespace table_rules

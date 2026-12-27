@@ -63,6 +63,7 @@
 #include "fetch_mailbox.h"
 #include "ide_bus.h"
 #include "ide_table.h"
+#include "table_rules.h"
 #include "ide_dma.h"
 #include "iocs16.h"
 #include "bus_timing.h"
@@ -927,7 +928,7 @@ CORE1_FOR(hdcd::Device, CORE1_RAM_CD)
 // register image in step with the device. Writes come from W's ring, Status
 // reads (which acknowledge the interrupt) from the observer's; data blocks
 // move by DMA, started before the device's DRQ is published and caught up
-// once the block is done. The hard disk only. Never returns.
+// once the block is done. The hard disk, alone or with a CD-ROM. Never returns.
 template <class Dev>
 __attribute__((always_inline)) static inline ide_table::Image tableImage(Dev& dev) {
     constexpr uint32_t DRIVE = ide_table::DRIVE;
@@ -942,10 +943,9 @@ __attribute__((always_inline)) static inline ide_table::Image tableImage(Dev& de
     return m;
 }
 
-// INTRQ with the register table: R1 lowers it as it answers a Status read, in
-// time for a host that checks it straight after (the Innostor bridge waited for
-// it); core 1 sets it only when the device's interrupt changes, so a Status read
-// it hasn't yet seen doesn't raise it again.
+// INTRQ with the register table: core 1 sets it, only when the device's interrupt
+// changes, so a Status read it hasn't yet seen doesn't raise it again. A Status
+// read lowers it once core 1 has seen it in the observer's ring.
 // The level core 1 last set (bit 0 asserted, bit 1 driven), or -1. C lowers
 // INTRQ itself at a Command write, so taking one clears bit 0 here: with data
 // ready at once, the interrupt went off and on again within one pass, and
@@ -959,6 +959,46 @@ __attribute__((always_inline)) static inline void tableIntrq(Dev& dev) {
     if (now == shown) return;
     shown = now;
     ide_table::setIntrq(now & 1, now & 2);
+}
+
+// BSY for a while after every command and block (table_rules.h), and for `s` and
+// STUCK: blocks whose interrupt no Status read had acknowledged.
+static table_rules::BusyHold g_table_hold;
+volatile uint32_t g_table_unacked = 0;
+volatile uint8_t g_table_status = 0;  // Status as last published
+
+// The host has a block whole, and the device is about to move on. An interrupt
+// for it still up is over: lowered now, or the next block's would make no new
+// edge, and a PC takes an interrupt only on the edge.
+template <class Dev>
+__attribute__((always_inline)) static inline void tableBlockEnded(Dev& dev) {
+    g_table_hold.start(time_us_32());
+    if (!dev.intrq()) return;
+    dev.consumeRead(ata::Reg::StatusCommand);
+    g_table_unacked = g_table_unacked + 1;
+    tableIntrq(dev);
+}
+
+// A data block the host has read or written to its end: the device moves on.
+template <class Dev>
+__attribute__((always_inline)) static inline bool tableFinishBlocks(Dev& dev) {
+    bool finished = false;
+    const uint16_t* next;
+    uint16_t* dest;
+    uint16_t left;
+    if (ide_table::dataInDone()) {
+        ide_table::stopDataIn();
+        tableBlockEnded(dev);
+        if (dev.dataInRemaining(next, left)) dev.consumeDataWords(left);
+        finished = true;
+    }
+    if (ide_table::dataOutDone()) {
+        ide_table::stopDataOut();
+        tableBlockEnded(dev);
+        if (dev.dataOutRemaining(dest, left)) dev.consumeDataOut(left);
+        finished = true;
+    }
+    return finished;
 }
 
 template <class Dev>
@@ -975,24 +1015,32 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
     // next block's interrupt). irq_events counts what could raise one.
     uint32_t irq_raised_at = 0;
     uint32_t irq_events = 0, irq_events_shown = ~0u;
+    bool raise_waiting = false;  // the busy hold kept the last pass from publishing
     for (;;) {
         // Writes, in order. A Command write's busy came from C's DMA chain;
         // queueCommand makes the device busy too, so C1 is armed again.
         uint32_t sample;
         while (ide_table::popWrite(sample)) {
+            // With a CD-ROM: a write that follows a block's last word finds the block
+            // finished first. The host may select the other drive straight after it, and
+            // the block then belonged to a drive no longer selected: never finished.
+            if constexpr (std::is_same_v<Dev, hdcd::Device>) dirty |= tableFinishBlocks(dev);
             bus::Block block = bus::block(sample);
             ata::Reg reg = ata::regFor(block == bus::Block::Command, block == bus::Block::Control, bus::address(sample));
             if (reg == ata::Reg::Data || reg == ata::Reg::None) continue;  // WD has the data words
             if (reg == ata::Reg::StatusCommand) {
                 dev.queueCommand(uint8_t(bus::data(sample)));
                 ide_table::armCommandBusy();
+                g_table_hold.start(time_us_32());
                 if (g_table_intrq > 0) g_table_intrq = int8_t(g_table_intrq & ~1);  // C lowered INTRQ
             } else {
                 dev.write(reg, bus::data(sample));
             }
             dirty = true;
         }
-        if (ide_table::statusReadSince(irq_raised_at) && dev.intrq()) {
+        // One during the busy hold is older than the interrupt waiting for its end.
+        const bool holding = g_table_hold.holding(time_us_32(), cfg::TABLE_BSY_US);
+        if (ide_table::statusReadSince(irq_raised_at) && !holding && !raise_waiting && dev.intrq()) {
             dev.consumeRead(ata::Reg::StatusCommand);  // acknowledges the interrupt raised at irq_raised_at
             dirty = true;
         }
@@ -1011,6 +1059,13 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
             dirty = true;
         }
         busyTimers(dev);
+        if constexpr (std::is_same_v<Dev, hdcd::Device>) {  // a disc change from the console, between commands
+            uint32_t seq = g_disc_seq.load(std::memory_order_acquire);
+            if (seq != g_disc_done.load(std::memory_order_relaxed) && dev.discIdle()) {
+                dev.changeDisc(g_disc_sectors.load(std::memory_order_relaxed));
+                g_disc_done.store(seq, std::memory_order_release);
+            }
+        }
         recordDone(dev);
 
         if (g_absent.load()) {  // console V: off the bus, as if unplugged, until it's lifted
@@ -1053,6 +1108,7 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
         if (ide_table::dataInActive()) {
             if (ide_table::dataInDone()) {
                 ide_table::stopDataIn();
+                tableBlockEnded(dev);
                 if (dev.dataInRemaining(next, left)) dev.consumeDataWords(left);
                 dirty = true;
             } else if (!dev.dataInRemaining(next, left)) {  // the device dropped it (SRST, a reset)
@@ -1070,6 +1126,7 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
         if (ide_table::dataOutActive()) {
             if (ide_table::dataOutDone()) {
                 ide_table::stopDataOut();
+                tableBlockEnded(dev);
                 if (dev.dataOutRemaining(dest, left)) dev.consumeDataOut(left);
                 dirty = true;
             } else if (!dev.dataOutRemaining(dest, left)) {
@@ -1084,10 +1141,18 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
 
         irq_events = dev.commandsCompleted() + dev.commandsStarted() + ide_table::blocksIn() + ide_table::blocksOut() +
                      (ide_table::dataInActive() ? 1u : 0u) + (ide_table::dataOutActive() ? 1u : 0u) * 2u;
+        // Just after a command or a block: Status stays BSY (the DMA wrote it as the
+        // command or the last word went by) and INTRQ low until the hold ends.
+        raise_waiting = g_table_hold.holding(time_us_32(), cfg::TABLE_BSY_US);
+        if (raise_waiting) {
+            dirty = true;
+            continue;
+        }
         // The registers as the device now has them, before anything else is read
         if (dirty || dev.status() != shown_status || irq_events != irq_events_shown) {
             ide_table::publish(tableImage(dev));
             shown_status = dev.status();
+            g_table_status = uint8_t(shown_status);
             if (irq_events != irq_events_shown && dev.intrq()) {  // a new interrupt: raise it, whatever was shown
                 irq_events_shown = irq_events;
                 irq_raised_at = ide_table::observerPosition();
@@ -1100,6 +1165,7 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
     }
 }
 CORE1_RAM_TABLE __attribute__((noinline)) static void runTable(ata::Device& dev) { runTableT(dev); }
+CORE1_RAM_TABLE __attribute__((noinline)) static void runTable(hdcd::Device& dev) { runTableT(dev); }
 
 // The device, constructed by loop1 in storage both kinds share, so RAM holds
 // only the one that runs.
@@ -1128,10 +1194,11 @@ CORE1_RAM void loop1() {
     const IdentifyInfo device0 = driveIdentity();
     const IdentifyInfo device1 = device1Identity();
     const bool cdrom0 = g_device0_cdrom, cdrom1 = g_device1_cdrom;
-    if (g_table.load() && !cdrom0 && !cdrom1)  // the register table: the hard disk only
+    if (g_table.load() && !cdrom0 && !cdrom1)  // the register table
         runTable(*new (g_device_mem) ata::Device(device0, device1.total_sectors ? &device1 : nullptr));
     if (cdrom0 || cdrom1) {  // a CD-ROM alone as device 0 (core 0 leaves device 1 out), or as device 1
         auto& dev = *new (g_device_mem) hdcd::Device(device0, nullptr, cdrom0 ? &device0 : &device1, cdrom0 ? 0 : 1);
+        if (g_table.load()) runTable(dev);  // never with a shared cable (disks.cpp)
         shareCable(dev);
         for (bool first = true;; first = false) runDrive(dev, first);
     }
@@ -1416,6 +1483,13 @@ static void checkStuck() {
                   (unsigned long)(now - since_ms), (unsigned long)g_last_fetch.count, (unsigned long)g_last_fetch.id,
                   (unsigned long)g_last_fetch.lba, g_last_fetch.store ? "store" : "read", (int)g_last_fetch.ok,
                   (unsigned long)(now - g_last_fetch.at_ms), unsigned(g_mailbox.resultsWaiting()));
+    // What the host is looking at: DRQ with INTRQ low is an interrupt it missed;
+    // INTRQ high, one it hasn't taken or acknowledged.
+    if (ide_table::running())
+        Serial.printf("STUCK table status=%02x intrq=%d in=%d out=%d intrq_rises=%lu unacked=%lu busy_reads=%lu\n",
+                      g_table_status, (int)gpio_get(cfg::PIN_INTRQ), (int)ide_table::dataInActive(),
+                      (int)ide_table::dataOutActive(), (unsigned long)ide_table::intrqRises(),
+                      (unsigned long)g_table_unacked, (unsigned long)ide_table::busyStatusReads());
 }
 
 #endif

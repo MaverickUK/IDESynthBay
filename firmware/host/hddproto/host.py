@@ -35,13 +35,19 @@ from dataclasses import dataclass
 @dataclass
 class Disk:
     name: str          # e.g. "disk4" (macOS), "PhysicalDrive3" (Windows)
-    media_name: str    # the product half of the ATA model only, e.g. "PROTO"
+    media_name: str    # the product half of the ATA model only, e.g. "Synth Bay"
     size: int          # bytes
-    # The full name, e.g. "HDDSYNTH PROTO Media". The NS1081 splits the ATA
-    # model at its first space into the SCSI vendor ("HDDSYNTH", 8 chars) and
-    # product ("PROTO"); diskutil's MediaName keeps only the product.
+    # The full name, e.g. "IDE Synth Bay Media". The NS1081 splits the ATA
+    # model at its first space into the SCSI vendor ("IDE", 8 chars) and
+    # product ("Synth Bay"); diskutil's MediaName keeps only the product.
     full_name: str = ''
     raw: str = ''      # the uncached device to open, e.g. /dev/rdisk4
+
+
+def is_our_drive(full_name: str) -> bool:
+    """IDE Synth Bay, however an adapter spaces it, or HDDSYNTH (up to 0.37.0-dev.6)."""
+    name = "".join(full_name.upper().split())
+    return "IDESYNTHBAY" in name or "HDDSYNTH" in name
 
 
 class Host:
@@ -120,7 +126,7 @@ class Host:
 
     def find_disk(self, expected_bytes: int | None = None, timeout: float = 60.0) -> Disk:
         """The emulated drive: $HDDPRO_DISK (e.g. disk4, PhysicalDrive3), or
-        the external disk whose name says HDDSYNTH or whose size matches."""
+        the external disk with our name or whose size matches."""
         wanted = os.environ.get("HDDPRO_DISK", "").removeprefix("/dev/").removeprefix("\\\\.\\")
         deadline = time.monotonic() + timeout
         while True:
@@ -128,7 +134,7 @@ class Host:
                 if wanted:
                     if disk.name == wanted:
                         return disk
-                elif "HDDSYNTH" in disk.full_name.upper() or (expected_bytes and disk.size == expected_bytes):
+                elif is_our_drive(disk.full_name) or (expected_bytes and disk.size == expected_bytes):
                     return disk
             if time.monotonic() > deadline:
                 raise TimeoutError(f"no HDDSynthPro disk after {timeout:.0f} s:\n{self.disks()}")

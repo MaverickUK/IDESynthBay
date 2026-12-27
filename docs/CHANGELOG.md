@@ -4,6 +4,63 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.10] - 2026-12-27 (branch `cable-sharing`)
+
+### Fixed
+- **Replies of 14 bytes or less from the CD-ROM showed BSY instead of DRQ on the register table** (since dev.8). The DMA channel that streams a block ends, and writes BSY, once its last word is in the PIO's 8-word FIFO; a block that short fitted whole, before the host had read any of it. Windows 95's `ESDI_506.PDR` resets a packet device that shows BSY at its interrupt (from its disassembly). Short blocks now get 8 spare words after them, not one (`table_rules::spareWords`), so the channel ends as the host takes the last word.
+
+### Found (dev.9 on the Packard Bell, `SAMMAX.CUE`)
+- dev.9's read-back fix works: `OAKCDROM.SYS` takes the CD-ROM and reads its table of contents and first sector. Windows 95's own driver finds it too.
+- No hard disk command stuck or failed; 11,019 sectors checked on the cable, none bad.
+- Windows reached the desktop and froze during the startup sound. In its last seconds the driver reset the CD-ROM 14 times, twice after each REQUEST SENSE and after two READ TOCs. That fits the fault above; that it caused the freeze isn't proven.
+
+### Tested
+- **On the Packard Bell (Pentium 200, Windows 95 OSR2), PCB rev 0.4:** boots to the desktop, D: opens (`SAMMAX.CUE`), and files copied from it to the desktop. 472 READ(10)s, 11.4 MB, none failed; no driver resets after start-up and no `STUCK`; the hard disk's 10,350 commands had no failures but the DEVICE RESET a hard disk refuses; 11,560 of its sectors checked on the cable, none bad (spot checks). The copied files weren't compared with the disc's.
+- Native tests: 23,867 checks, 0 failures. Simulation: 605 passed; the short-block test now checks Status before the data, and fails for 1 to 7 words with one spare.
+- **Owed:** as dev.8, the speed run and core 1's layout.
+
+## [0.37.0-dev.9] - 2026-12-27 (branch `cable-sharing`)
+
+Two faults of the register table, found on the Packard Bell (Pentium 200) with dev.8. Results in dev.10.
+
+### Fixed
+- **A register written and read straight back gave the old value.** The table answers from what core 1 last published, a pass of its loop behind the host's writes. `OAKCDROM.SYS`, after resetting the CD-ROM, writes 55h to LBA Mid, reads it back, and drops the drive if it differs (from its disassembly). Core 1 now takes an interrupt at each write and puts Sector Count, LBA Low, Mid, High and Device in the table at once (`writeArrived`); it's off while a data-out block comes in.
+- **A command could stop between two blocks, both sides waiting.** The likely cause, not proven: with the next block already in RAM, the drive was ready within a microsecond of the last word, and a host that checks Status straight after a block cleared the new interrupt before the PC had taken it. The table now shows BSY for at least 10 us after every command and block (`cfg::TABLE_BSY_US`, `table_rules.h`), as blocks written by the host already had. INTRQ is also lowered at a block's end if no Status read had acknowledged it, so the next interrupt always makes an edge.
+
+### Added
+- `s` on the table: `table_unacked` (blocks whose interrupt no Status read had acknowledged) and `table_busy_reads` (Status reads that found BSY). A `STUCK table` line gives Status, INTRQ and both counts.
+- `check_core1_ram.py` checks the write interrupt's handler too.
+
+### Found (dev.8 on the Packard Bell, `SAMMAX.CUE` as the CD-ROM)
+- The BIOS detects the CD-ROM. `OAKCDROM.SYS` reset both drives and then sent nothing more, so there was no D:.
+- Windows 95 stopped on its loading screen: `READ_MULTIPLE 164777 126` waited after one block of 16. Safe mode then reached the desktop, about 11,000 reads and 4,600 writes, none failed.
+
+### Tested
+- Native tests: 23,603 checks, 0 failures. Simulation: 605 passed, among them the driver's write and read-back at the PIIX's timing, which fails with core 1 a loop pass behind (2 us assumed) and passes with the interrupt (450 ns assumed; neither is measured on the board).
+- **Owed:** as dev.8, the speed run and core 1's layout.
+
+## [0.37.0-dev.8] - 2026-12-27 (branch `cable-sharing`)
+
+### Added
+- **The register table serves a CD-ROM** (as device 1 beside the hard disk, or alone as device 0), for PCs whose BIOS doesn't wait for IORDY. With `register_table = on` (or `P t`) a CD-ROM no longer switches the drive to `ide_bus`; without it nothing changes. PIO only, as the table is.
+  - PACKET's 12 bytes come in as a 6-word data-out block by DMA (`dataOutRemaining`/`consumeDataOut`, now on `atapi::Device` and `hdcd::Device` too).
+  - With a CD-ROM, a block's end is settled before any write that follows it: a host that selected the other drive straight after a block's last word would have left it unfinished.
+  - Console `M`'s disc changes work on the table.
+
+### Tested
+- Native tests: 23,568 checks, 0 failures. Simulation: 601 passed, with command packets and data blocks of 1-18 words, on hosts that wait for IORDY and hosts that don't (the PIIX's timing).
+- **Owed:** core 1's layout check fails (`loop1` 12 bytes longer, `.bss` moved): run `-m speed` through the USB adapter, then record the layout. Not yet on a retro PC.
+
+## [0.37.0-dev.7] - 2026-12-27 (branch `cable-sharing`)
+
+### Changed
+- **The drive calls itself `IDE Synth Bay`** (IDENTIFY's model, shown by the BIOS and the operating system; it was `HDDSYNTH PROTO`). Device 1 is `IDE Synth Bay Secondary`, and the CD-ROM `IDE Synth Bay CD-ROM` (`IDESynth` / `Bay CD-ROM` in INQUIRY). Serial numbers are unchanged. The rig's `find_disk` matches the new name and the old one.
+
+### Found
+- **The Pentium 200 (a Packard Bell Executive MM 9001 S) on PCB rev 0.4, with 0.37.0-dev.6:**
+  - On early answers (`bus = early`, `isa = off`, `dma = off`) the BIOS doesn't detect the drive: after each of six IDENTIFYs it reads LBA Mid and High 40-150 us later without waiting for IORDY, and core 1 answers 2-7 us late. The BB48 got through on 0.23.6-0.23.14; what changed since isn't known.
+  - **On the register table (`P t`) it's detected and boots Windows 95 from `P200.IMG`**, the table's first retro PC with a PIIX: 6,067 commands (5,099 READ MULTIPLE, 961 WRITE MULTIPLE), none failed; 23,401 sectors checked on the cable, none bad (spot checks). `iordy_ignored` isn't measured on the table.
+
 ## [0.37.0-dev.6] - 2026-12-14 (branch `cable-sharing`)
 
 Sharing the cable: a fault on the data lane found in simulation and fixed, and the handshake tried on the board.

@@ -57,6 +57,21 @@ CORE1_RAM_CD void Device::consumeDataWords(uint16_t n) {
     if (data_index_ >= data_count_) finishDataIn();
 }
 
+CORE1_RAM_CD void Device::packetWordsIn(uint8_t words) {
+    packet_words_ = uint8_t(packet_words_ + words);
+    if (packet_words_ < mmc::PACKET_BYTES / 2) return;
+    receiving_packet_ = false;
+    packet_queued_ = true;
+    status_ = ST_BSY | (status_ & ST_DRDY);
+}
+
+CORE1_RAM_CD void Device::consumeDataOut(uint16_t n) {
+    uint16_t* dest;
+    uint16_t left;
+    if (n == 0 || !dataOutRemaining(dest, left)) return;
+    packetWordsIn(uint8_t(n < left ? n : left));
+}
+
 CORE1_RAM_CD void Device::write(Reg reg, uint16_t value) {
     uint8_t v = uint8_t(value);
     if (reg == Reg::AltStatusDevCtrl) {
@@ -92,11 +107,7 @@ CORE1_RAM_CD void Device::write(Reg reg, uint16_t value) {
             if (!receiving_packet_ || notSelected()) break;
             packet_[2 * packet_words_] = uint8_t(value);  // low byte first
             packet_[2 * packet_words_ + 1] = uint8_t(value >> 8);
-            if (++packet_words_ == mmc::PACKET_BYTES / 2) {
-                receiving_packet_ = false;
-                packet_queued_ = true;
-                status_ = ST_BSY | (status_ & ST_DRDY);
-            }
+            packetWordsIn(1);
             break;
         case Reg::ErrorFeatures: features_ = v; break;
         case Reg::SectorCount: sector_count_ = v; break;

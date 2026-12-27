@@ -466,6 +466,7 @@ void runWelcomeDiskTests();
 void runSeekTimingTests();
 void runTwoDrivesTests();
 void runCableHandshakeTests();
+void run_table_rules_tests();
 void runFolderDiskTests();
 void runMmcTests();
 void runAtapiDeviceTests();
@@ -514,6 +515,7 @@ int main() {
     runSeekTimingTests();
     runTwoDrivesTests();
     runCableHandshakeTests();
+    run_table_rules_tests();
     runFolderDiskTests();
     runMmcTests();
     runAtapiDeviceTests();

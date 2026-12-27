@@ -95,6 +95,7 @@ extern SharedFlag g_dma_added;         // multiword DMA added for a learned host
 bool offerDmaToLearnedHost();          // main.cpp (core 0): false if it can't, or already has
 extern SharedFlag g_bus_trace_switches;
 extern SharedFlag g_table;    // HDDSYNTH.INI register_table, or console `P t`
+extern volatile uint32_t g_table_unacked;  // the table's blocks whose interrupt no Status read acknowledged
 extern SharedFlag g_isa;      // HDDSYNTH.INI isa
 extern SharedFlag g_no_lane;  // a CD-ROM: ide_bus, never the data lane
 extern SharedFlag g_iordy;    // HDDSYNTH.INI iordy
@@ -117,7 +118,7 @@ extern std::atomic<uint32_t> g_disc_done;
 // What IDENTIFY says: the device's, and the bus observer's to check it by.
 __attribute__((always_inline)) static inline IdentifyInfo driveIdentity() {
     uint32_t g = g_geometry.load(std::memory_order_relaxed);
-    return IdentifyInfo{g_device0_cdrom ? "HDDSYNTH PRO CD-ROM" : "HDDSYNTH PROTO", "HSP-000001", FIRMWARE_VERSION,
+    return IdentifyInfo{g_device0_cdrom ? "IDE Synth Bay CD-ROM" : "IDE Synth Bay", "HSP-000001", FIRMWARE_VERSION,
                         g_disk_sectors.load(std::memory_order_acquire),
                         g_pio_mode.load(std::memory_order_relaxed),
                         g_mdma_mode.load(std::memory_order_relaxed),
@@ -128,7 +129,7 @@ __attribute__((always_inline)) static inline IdentifyInfo driveIdentity() {
 __attribute__((always_inline)) static inline IdentifyInfo device1Identity() {
     uint32_t g = g_device1_geometry.load(std::memory_order_relaxed);
     const bool cdrom = g_device1_cdrom;
-    return IdentifyInfo{cdrom ? "HDDSYNTH PRO CD-ROM" : "HDDSYNTH PRO D1", cdrom ? "HSP-000001-CD" : "HSP-000001-D1",
+    return IdentifyInfo{cdrom ? "IDE Synth Bay CD-ROM" : "IDE Synth Bay Secondary", cdrom ? "HSP-000001-CD" : "HSP-000001-D1",
                         FIRMWARE_VERSION,
                         g_device1_sectors.load(std::memory_order_relaxed),
                         g_pio_mode.load(std::memory_order_relaxed),

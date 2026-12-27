@@ -478,7 +478,8 @@ void chooseDisk() {
     // after device 1's image, folder or disc is open (with device 0 on the
     // test disk the card would otherwise be parked under them).
     sd_card::sharePio();
-    // A CD-ROM, as device 0 or 1, runs on ide_bus (as console `P i`), never the
+    // A CD-ROM, as device 0 or 1, runs on the register table if that's chosen
+    // (0.37.0-dev.8), else on ide_bus (as console `P i`), never the
     // data lane (written for the hard disk's 256-word blocks). On early answers
     // hdcd::Device answers too slowly (Status held 1.8-2.4 us): the USB
     // adapter's register check after RESET# never passed, so it never detected
@@ -489,7 +490,6 @@ void chooseDisk() {
     // iordy_watchdog on PCI hosts, which released IORDY mid-read on the
     // Evesham about once in 2.5 million data words, so the host latched DD
     // before the drive drove it (docs/atapi.md).
-    if (g_device0_cdrom || g_device1_cdrom) g_table.store(false);  // the register table is the hard disk's, so far
     // Sharing: `T` or `J` serve their disk as device 1 beside a real device 0.
     if (g_sharing.self == drive_config::Sharing::SILENT && g_disk != &g_no_disc && !g_device1_cdrom)
         g_sharing.self = 1;
@@ -709,7 +709,6 @@ void printConfig() {
                                                  : "offered once bus = auto has learned the PC");
     if (g_config.register_table && !g_table.load()) {
         const char* why = busRequested() ? "the console's bus program (P) is used instead"
-                          : (g_device0_cdrom || g_device1_cdrom) ? "a CD-ROM is configured, so ide_bus runs"
                           : g_config.isa ? "isa = on keeps its own program"
                                          : "not started";
         Serial.printf("CONFIG register_table not used: %s\n", why);
@@ -728,8 +727,9 @@ void printConfig() {
     if (busRequested())
         Serial.printf("CONFIG bus program set from the console (P%c) until a power cycle\n", busRequested());
     if (g_device0_cdrom || g_device1_cdrom)
-        Serial.printf(g_early.load() ? "CONFIG with a CD-ROM as device %d on early answers (console P e): the USB adapter can't detect it\n"
-                                     : "CONFIG with a CD-ROM as device %d, ide_bus\n",
+        Serial.printf(g_table.load() ? "CONFIG with a CD-ROM as device %d, the register table\n"
+                      : g_early.load() ? "CONFIG with a CD-ROM as device %d on early answers (console P e): the USB adapter can't detect it\n"
+                                       : "CONFIG with a CD-ROM as device %d, ide_bus\n",
                       g_device0_cdrom ? 0 : 1);
     {
         Geometry g = startGeometry(driveIdentity());

@@ -91,6 +91,17 @@ public:
     }
     void consumeDataWords(uint16_t n);
 
+    // The command packet as a data-out block, for a bus program that takes data
+    // writes by DMA (the register table; as ata::Device's): where its next words
+    // go, then consumeDataOut(n), which queues the packet once it's whole.
+    __attribute__((always_inline)) bool dataOutRemaining(uint16_t*& dest, uint16_t& left) {
+        if (notSelected() || !receiving_packet_ || !(status_ & ata::ST_DRQ)) return false;
+        dest = reinterpret_cast<uint16_t*>(packet_) + packet_words_;
+        left = uint16_t(mmc::PACKET_BYTES / 2 - packet_words_);
+        return true;
+    }
+    void consumeDataOut(uint16_t n);
+
     void write(Reg reg, uint16_t value);
 
     // A Command write, and (here also) a command packet's last word: queued
@@ -111,7 +122,7 @@ public:
     __attribute__((always_inline)) bool intrqInline() const {
         return irq_pending_ && !notSelected() && !(device_control_ & ata::DC_NIEN);
     }
-    bool intrqDriven() const { return !notSelected() && !(device_control_ & ata::DC_NIEN); }
+    __attribute__((always_inline)) bool intrqDriven() const { return !notSelected() && !(device_control_ & ata::DC_NIEN); }
 
     // ---- Sector fetches (handed to core 0) ---------------------------------
 
@@ -134,8 +145,8 @@ public:
     // running or queued, no packet coming in, no fetch outstanding. Only then
     // may the disc change (changeDisc), so no fetch for one disc is ever served
     // from the next. A reset ends anything under way, so it comes soon.
-    bool discIdle() const { return idle(); }  // the name hdcd::Device gives it
-    bool idle() const {
+    __attribute__((always_inline)) bool discIdle() const { return idle(); }  // the name hdcd::Device gives it
+    __attribute__((always_inline)) bool idle() const {
         return commands_started_ == commands_completed_ && !command_queued_ && !packet_queued_ &&
                !receiving_packet_ && !fetch_pending_ && !data_ && !(status_ & ata::ST_BSY);
     }
@@ -170,6 +181,7 @@ private:
     void beginCommand(uint8_t command);  // counted as started, for the trace
     void startCommand(uint8_t command);
     void startPacket();
+    void packetWordsIn(uint8_t words);  // of the command packet: queued once it's whole
     void runPacket();
     void setFeatures();
     void abortWithSignature();  // IDENTIFY DEVICE and READ SECTORS: not a hard disk
@@ -217,7 +229,7 @@ private:
     // PACKET
     bool receiving_packet_ = false;  // DRQ for the command packet
     uint8_t packet_words_ = 0;
-    uint8_t packet_[mmc::PACKET_BYTES] = {};
+    alignas(uint16_t) uint8_t packet_[mmc::PACKET_BYTES] = {};  // aligned: DMA writes it by words
     bool packet_queued_ = false;     // all in: BSY until runQueuedCommand()
     bool packet_command_ = false;    // the data-in belongs to a packet (blocks, interrupt reason)
     uint16_t limit_ = 0;             // the most bytes the host takes per DRQ block

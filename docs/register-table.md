@@ -86,7 +86,7 @@ Core 1 keeps the device logic as it is. What changes is how it shows its state:
 
 ### Core 1's loop in table mode (step 3)
 
-Hard disk (`ata::Device`) only at first: no CD-ROM, no DMA offered.
+No DMA offered. Hard disk (`ata::Device`) only at first; a CD-ROM too (`hdcd::Device`) since 0.37.0-dev.8: its command packet is a 6-word data-out block, and its data-in blocks may be any length.
 
 1. **Drain W's ring:** each write sample to `dev.write()` or `dev.queueCommand()`, except data register writes (WD has them).
 2. **Drain the observer's ring for Status reads:** `dev.consumeRead(Status)`, which acknowledges the interrupt (core 1 keeps its own read position; core 0 keeps checking sectors as now).
@@ -140,7 +140,8 @@ It comes in as a fourth bus program (console `P t`), so the others stay as measu
 - **Never abort an idle DMA channel** before restarting it.
 - **IORDY on data reads:** the Innostor bridge's IORDY rises about a microsecond after release, so holding it for every word (1.3 µs each) made it give up on sectors. D holds IORDY on register reads only; DIOR# skips the synchroniser in block 0 so D can decide inside tA.
 - **Publish after starting the block:** DRQ published before the stream started let the host read before it.
-- **INTRQ** is C's: low as a Command write starts, raised by core 1 on each new interrupt event (a command done, a block started or done), not on a change of level: with data ready at once, the interrupt went off and on within one pass and INTRQ was never raised again (the JMicron adapter waited for good). A Status read acknowledges it only if it comes after the raise in the observer's ring, so a late-seen read for one block can't clear the next block's interrupt.
+- **INTRQ** is C's: low as a Command write starts, raised by core 1 on each new interrupt event (a command done, a block started or done), not on a change of level: with data ready at once, the interrupt went off and on within one pass and INTRQ was never raised again (the JMicron adapter waited for good). A Status read acknowledges it only if it comes after the raise in the observer's ring, so a late-seen read for one block can't clear the next block's interrupt. Status stays BSY, and INTRQ low, for at least 10 us after every command and block (0.37.0-dev.9, `table_rules.h`): a host that checks Status straight after a block would otherwise clear the next block's interrupt before taking it.
+- **Registers read back at once** (0.37.0-dev.9): core 1 takes an interrupt at each write (W's FIFO) and puts Sector Count, LBA Low, Mid, High and Device in the table, before its main loop gives them to the device; `publish` keeps any still in the ring. `OAKCDROM.SYS` drops a drive that fails this check.
 
 ### The Innostor bridge, 12 Nov 2026 (evening)
 

@@ -86,6 +86,10 @@ def main() -> int:
     problems = []
     seen = set()
     stack = [("loop1", ["loop1"])]
+    # Core 1's interrupt handlers, which loop1 doesn't call
+    stack += [(n, [n]) for n in names if "ide_table::" in demangled[n] and "writeArrived()" in demangled[n]]
+    if len(stack) != 2:
+        sys.exit("check_core1_ram: the register table's write interrupt (writeArrived) not found")
     while stack:
         name, path = stack.pop()
         if name in seen or name not in funcs:

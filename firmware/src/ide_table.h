@@ -2,7 +2,8 @@
 // every read from values core 1 keeps in the PIO's FIFO registers, so no read
 // waits for core 1. ide_table.pio (the read side, owning DD and IORDY) and
 // ide_table_write.pio (the write side, beside bus_observer), with the DMA
-// channels between them. Console `P t`. The hard disk only, without DMA.
+// channels between them. Console `P t`. A hard disk, a
+// CD-ROM or both, without DMA.
 #pragma once
 
 #include <cstdint>
@@ -67,5 +68,8 @@ void stopDataOut();
 // For `s`: busy writes made, and blocks.
 uint32_t blocksIn();
 uint32_t blocksOut();
+// Status reads that found the drive busy (hosts that check it straight after a
+// block or a command, which the busy hold is for).
+uint32_t busyStatusReads();
 
 }  // namespace ide_table

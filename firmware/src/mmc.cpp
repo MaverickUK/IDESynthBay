@@ -259,8 +259,8 @@ CORE1_RAM_CD Reply inquiry(const uint8_t* c, State& st, Out& out) {
     out.u8(0x32);  // ATAPI version 3, response format 2
     out.u8(31);    // the rest's length
     out.zeros(3);
-    out.text("HDDSYNTH", 8);
-    out.text("PRO CD-ROM", 16);
+    out.text("IDESynth", 8);
+    out.text("Bay CD-ROM", 16);
     out.text(FIRMWARE_VERSION, 4);
     return data(st, out, be16(c + 3));
 }

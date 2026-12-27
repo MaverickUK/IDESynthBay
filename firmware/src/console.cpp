@@ -401,7 +401,9 @@ static void printStats() {
     s_passes_then = passes, s_ms_then = ms;
     Serial.printf(" bus=%s iordy_stall_released=%lu", ide_table::running() ? "table" : ide_bus::busName(), (unsigned long)ide_bus::iordyStallReleases());
     if (ide_table::running())
-        Serial.printf(" table_in=%lu table_out=%lu", (unsigned long)ide_table::blocksIn(), (unsigned long)ide_table::blocksOut());
+        Serial.printf(" table_in=%lu table_out=%lu table_unacked=%lu table_busy_reads=%lu", (unsigned long)ide_table::blocksIn(),
+                      (unsigned long)ide_table::blocksOut(), (unsigned long)g_table_unacked,
+                      (unsigned long)ide_table::busyStatusReads());
     Serial.printf(" autobus=%s autobus_why=%s autobus_sectors=%lu autobus_long=%lu",
                   g_auto_bus.choice() == auto_bus::Choice::Lane ? "lane" : "early", auto_bus::whyName(g_auto_bus.why()),
                   (unsigned long)g_auto_bus.sectors(), (unsigned long)g_auto_bus.longReads());

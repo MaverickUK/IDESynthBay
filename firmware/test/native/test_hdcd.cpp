@@ -798,6 +798,89 @@ TEST(hdcd_sharing_selection_follows_while_the_cdrom_is_busy) {
     CHECK(!dev.externalSelected());
 }
 
+// ---- The register table's way (main.cpp's runTable): blocks taken whole ----------
+
+namespace {
+// A packet's words arrive as one block; data in is taken a block at a time.
+uint8_t tablePacket(Host& host, std::initializer_list<uint8_t> bytes, std::vector<uint8_t>& out, int unit, uint16_t limit) {
+    Device& dev = host.dev;
+    uint8_t p[12] = {};
+    unsigned n = 0;
+    for (uint8_t b : bytes) p[n++] = b;
+    out.clear();
+    host.select(unit);
+    dev.write(Reg::ErrorFeatures, 0);
+    dev.write(Reg::LbaMid, limit & 0xFF);
+    dev.write(Reg::LbaHigh, limit >> 8);
+    host.command(atapi::CMD_PACKET);
+    uint16_t* dest = nullptr;
+    uint16_t left = 0;
+    CHECK(dev.dataOutRemaining(dest, left));
+    CHECK_EQ(left, 6);
+    std::memcpy(dest, p, sizeof p);
+    dev.consumeDataOut(left);
+    CHECK(!dev.dataOutRemaining(dest, left));
+    CHECK(dev.commandQueued());
+    CHECK(host.altStatus() & ata::ST_BSY);
+    for (int guard = 0; guard < 100000; ++guard) {
+        if (!host.waitNotBusy()) return 0xFF;
+        uint8_t st = host.reg(Reg::StatusCommand);
+        if (!(st & ata::ST_DRQ)) return st;
+        uint16_t count = uint16_t(host.reg(Reg::LbaMid) | host.reg(Reg::LbaHigh) << 8);
+        const uint16_t* next = nullptr;
+        CHECK(dev.dataInRemaining(next, left));
+        CHECK_EQ(left, (count + 1) / 2);
+        const uint8_t* b = reinterpret_cast<const uint8_t*>(next);
+        out.insert(out.end(), b, b + count);
+        dev.consumeDataWords(left);
+    }
+    return 0xFF;
+}
+}  // namespace
+
+TEST(hdcd_table_packets_and_blocks_taken_whole) {
+    for (int unit = 0; unit < 2; ++unit) {  // the CD-ROM alone as device 0, and beside the disk
+        Device dev(DISK, nullptr, &DISC, uint8_t(unit));
+        GeneratedDisk disk;
+        DiscSource disc;
+        Host host{dev, {unit ? static_cast<BlockSource*>(&disk) : &disc, &disc}};
+        std::vector<uint8_t> d;
+        tablePacket(host, {mmc::OP_TEST_UNIT_READY}, d, unit, 0xFFFE);  // the unit attention
+        CHECK_EQ(tablePacket(host, {mmc::OP_TEST_UNIT_READY}, d, unit, 0xFFFE), ata::ST_DRDY);
+        CHECK_EQ(tablePacket(host, {mmc::OP_INQUIRY, 0, 0, 0, 36}, d, unit, 14), ata::ST_DRDY);  // blocks of 14 bytes
+        CHECK_EQ(d.size(), size_t(36));
+        CHECK_EQ(tablePacket(host, {mmc::OP_READ_10, 0, 0, 0, 0, 7, 0, 0, 3}, d, unit, 2048), ata::ST_DRDY);
+        CHECK(d == discFrames(7, 3));
+        if (unit) {  // the disk's own blocks still go the disk's way
+            std::vector<uint16_t> words;
+            CHECK_EQ(host.readSectors(1234, 2, words) & (ata::ST_ERR | ata::ST_DRQ), 0);
+            CHECK(words == diskWords(1234, 2));
+        }
+    }
+}
+
+TEST(hdcd_table_no_packet_block_for_the_other_drive_or_after_a_reset) {
+    Device dev(DISK, nullptr, &DISC);
+    uint16_t* dest;
+    uint16_t left;
+    dev.write(Reg::Device, 0xB0);
+    CHECK(!dev.dataOutRemaining(dest, left));  // no command yet
+    dev.write(Reg::StatusCommand, atapi::CMD_PACKET);
+    CHECK(dev.dataOutRemaining(dest, left));
+    dev.write(Reg::Device, 0xA0);
+    CHECK(!dev.dataOutRemaining(dest, left));
+    dev.write(Reg::Device, 0xB0);
+    CHECK(dev.dataOutRemaining(dest, left));
+    dev.consumeDataOut(2);  // part of it: the rest is still wanted
+    CHECK(dev.dataOutRemaining(dest, left));
+    CHECK_EQ(left, 4);
+    dev.hardReset(true);
+    CHECK(!dev.dataOutRemaining(dest, left));
+    dev.hardReset(false);
+    dev.write(Reg::Device, 0xB0);
+    CHECK(!dev.dataOutRemaining(dest, left));
+}
+
 void runHdcdTests() {
     RUN(hdcd_each_device_shows_its_signature);
     RUN(hdcd_a_bios_probe_finds_a_disk_and_a_cdrom);
@@ -819,4 +902,6 @@ void runHdcdTests() {
     RUN(hdcd_sharing_cdrom_as_device_1_beside_a_real_disk);
     RUN(hdcd_sharing_cdrom_as_device_0_beside_a_real_drive);
     RUN(hdcd_sharing_selection_follows_while_the_cdrom_is_busy);
+    RUN(hdcd_table_packets_and_blocks_taken_whole);
+    RUN(hdcd_table_no_packet_block_for_the_other_drive_or_after_a_reset);
 }
