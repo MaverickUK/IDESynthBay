@@ -1,6 +1,6 @@
 # Controlling the drive from Windows (design)
 
-Status: **step 1 done** (0.37.0-dev.13). Windows 95 passes our commands through unchanged (`ISBPROBE.EXE`, 0.37.0-dev.14). **Steps 2 and 3 work on the Packard Bell** (0.37.0-dev.15), and so does **step 4, the settings** (0.37.0-dev.16), but the board hasn't yet been restarted with settings saved from Windows. The program is called **IDE Synth Bay 9x** (`SYNTHBAY.EXE`).
+Status: **step 1 done** (0.37.0-dev.13). Windows 95 passes our commands through unchanged (`ISBPROBE.EXE`, 0.37.0-dev.14). **Steps 2 and 3 work on the Packard Bell** (0.37.0-dev.15), and so does **step 4, the settings** (0.37.0-dev.16). The program is called **IDE Synth Bay 9x** (`SYNTHBAY.EXE`).
 
 A small program in Windows 95's system tray that changes the CD image, sets the CD volume and changes settings on IDE Synth Bay, over the IDE cable. No USB, network or driver needed on the PC.
 
