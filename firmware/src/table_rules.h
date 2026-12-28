@@ -60,4 +60,35 @@ __attribute__((always_inline)) constexpr unsigned readsBack(uint32_t sample) {
     return address >= 18 && address <= 22 ? address - 16 : 0;
 }
 
+// ---- How long that interrupt may stay --------------------------------------------
+//
+// After a register write it stays for the next, `hot` cycles after the last one.
+// Only core 1's loop gives the device the writes and shows its Status, so a host
+// that writes Device again and again until Status changes kept the interrupt
+// there, and the loop out, for good: the Packard Bell's BIOS does, going from the
+// CD-ROM to C: (28 Dec 2026: 32 s pauses at start-up, and MS-DOS frozen). So all
+// its stays together get `budget` cycles, until the loop has taken every write.
+// The interrupt uses begin, wrote, staying and end; the loop only caughtUp, one
+// store, which the interrupt can't split.
+class HotStay {
+public:
+    void setup(uint32_t hot, uint32_t budget) {
+        hot_ = hot;
+        budget_ = left_ = budget;
+    }
+    __attribute__((always_inline)) void caughtUp() { left_ = budget_; }
+    __attribute__((always_inline)) void begin(uint32_t now) { began_ = last_ = now; }
+    __attribute__((always_inline)) void wrote(uint32_t now) { last_ = now; }
+    __attribute__((always_inline)) bool staying(uint32_t now) const { return now - last_ < hot_ && now - began_ < left_; }
+    __attribute__((always_inline)) void end(uint32_t now) {
+        const uint32_t used = now - began_;
+        left_ = used < left_ ? left_ - used : 0;
+    }
+
+private:
+    uint32_t hot_ = 0, budget_ = 0;
+    volatile uint32_t left_ = 0;
+    uint32_t began_ = 0, last_ = 0;
+};
+
 }  // namespace table_rules

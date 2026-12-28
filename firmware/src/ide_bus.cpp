@@ -623,6 +623,10 @@ void begin(bool isa, bool early, bool iordy, bool lane_allowed) {
         gpio_init(pin);           // input until claimed below
         gpio_disable_pulls(pin);  // never internal pull-downs (RP2350 erratum E9)
     }
+    // iordy = off: never driven, and pulled up weakly for boards without R53
+    // (PCB rev 0.3): an A1200's buffered adapter passes a floating IORDY to
+    // Gayle as low, which then starts no access (docs/amiga.md).
+    if (!iordy) gpio_pull_up(cfg::PIN_IORDY);
     // INTRQ: SIO, released until the device drives it (updateIntrq).
     gpio_put(cfg::PIN_INTRQ, 1);
     gpio_set_dir(cfg::PIN_INTRQ, false);

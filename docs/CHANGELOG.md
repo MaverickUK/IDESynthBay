@@ -4,6 +4,66 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.23] - 2026-12-28 (branch `amiga-1200`)
+
+### Fixed
+- **The rest of dev.21's delay from the CD-ROM to C:.** On dev.22 the Packard Bell's BIOS still waited 0.23, 0.75 and 1.01 s at these switches (0.00 and 0.02 s on dev.16). The interrupt went over every write core 1's loop hadn't taken, so it took longer with each one and left the loop almost no time. It now takes only the new ones; `publish` puts in the rest, as before. Confirmed on the PC (below).
+
+### Tested
+- Native tests: 118,119 checks, 0 failures; one reproduces dev.22's delay. Simulation: 618 passed.
+- **On the Packard Bell:** the start-up's switches from the CD-ROM to C: take 0.00 and 0.02 s again, as on dev.16, and Doom's in MS-DOS 0.08 s (1.01 on dev.22). Windows 95 started, Doom ran from the CD, `DIR C:` and `DIR D:` in turn worked. 6,809 commands, 20,226 sectors checked on the cable, 0 bad, no card dropouts.
+- **On the A1200:** 10 starts of 10 to Workbench, the first command 1.07-1.08 s after each reset, as on dev.21. Cannon Fodder ran. 3,188 commands, none failed; 7,792 sectors checked on the cable, 0 bad; no card dropouts.
+- **Speed:** as dev.18 and dev.21, measured the same day, on the register table and by multiword DMA ([speed-log.md](speed-log.md)). Core 1's layout is recorded.
+
+## [0.37.0-dev.22] - 2026-12-28 (branch `amiga-1200`)
+
+### Fixed
+- **dev.21 could stop answering a PC that keeps selecting a drive until its Status changes.** The Packard Bell's BIOS does, going from the CD-ROM to C:. Each Device write made dev.21's interrupt wait 10 us more, so core 1's loop never ran and the PC went on reading the CD-ROM's Status (40h). Start-up had two pauses of 32 and 34 s (0.00 and 0.02 s on dev.16), and MS-DOS froze starting Doom from the CD. All the interrupt's stays together now get 50 us (`cfg::TABLE_HOT_MAX_US`) until the loop has taken every write (`table_rules::HotStay`).
+- In the same interrupt, a register read that gives the DMA's word time to land was dropped by the compiler.
+
+### Tested
+- Native tests: 118,121 checks, 0 failures; one reproduces the freeze with dev.21's rule. Simulation: 618 passed.
+
+- **On the Packard Bell:** Windows 95 at its usual speed (command 4,000 at 46.4 s; 46.9 and 47.4 on dev.16), and Doom ran from the CD in MS-DOS. 9,801 commands, 33,430 sectors checked on the cable, 0 bad, no card dropouts. Dev.21's two slow reads under Windows (0.4 and 2.9 s) didn't come back; their cause isn't known.
+
+## [0.37.0-dev.21] - 2026-12-28 (branch `amiga-1200`)
+
+### Fixed
+- **The A1200 often found no drive at power-on:** 4 "insert disk" of 6 starts on dev.20 and one of 4 on dev.19, besides starts 18 s slow. Kickstart writes LBA Mid and reads it straight back, and got the old value (console `R`: 12h written, 00h or 34h read). The interrupt that puts register writes in the table was held off while core 1 published the table for the write before. After a register write it now stays for the next, up to 10 us (`cfg::TABLE_HOT_US`) or until a Command.
+
+### Tested
+- Native tests: 118,031 checks, 0 failures. Simulation: 618 passed.
+- **On the A1200:** 11 starts in a row to Workbench, the first command 1.07-1.09 s after each reset, as in November. Cannon Fodder ran. 3,360 commands, none failed; 8,235 sectors checked on the cable, 0 bad; no card dropouts.
+- **Speed:** as dev.18, measured the same day, on the register table (1.64 MB/s reads, 1.78 writes) and by multiword DMA ([speed-log.md](speed-log.md)). Core 1's layout is recorded.
+- **On the A1200's own power** (header pins 41-42, USB unplugged): Workbench at the first start, and Cannon Fodder ran.
+
+### Known issues
+- **The bus observer can report good image sectors as bad** (`BUSERR`) when it has skipped samples: it takes the closest of the copies it has kept, and stays one sector out for the next. Seen once on the A1200; both reports match the neighbouring sectors' contents bit for bit, so the data was right.
+
+### Owed
+- ~~A start on the Packard Bell, which runs on the register table too.~~ It froze there: dev.22.
+
+## [0.37.0-dev.20] - 2026-12-28 (branch `amiga-1200`)
+
+### Fixed
+- **The register table could show BSY for good after a host's power-up.** The state machine that writes BSY takes a Command write from the address as DIOW# falls, and core 1 takes it as DIOW# rises: a glitch whose address moves reaches only the first, and no reset cleared it (console `V` did). Now every RESET# release does. Simulated; not known to have happened (it isn't why the A1200 found no drive: dev.21).
+
+### Added
+- Console `R`: the register table's last writes and reads on the bus, and its state.
+
+## [0.37.0-dev.19] - 2026-12-28 (branch `amiga-1200`)
+
+### Changed
+- **`iordy = off` works with the register table**, for the Amiga 1200: the table never drives IORDY, so Gayle, which checks it before each access, isn't held off. The RP2350's pull-up is on IORDY whenever `iordy = off`, for boards without R53. From the HDD Synth Pro repository's branch `amiga`, on which the A1200 booted to Workbench on PCB rev 0.3 (21 Nov). Nothing changes with `iordy = on`. Its hot loop was left out, as the table has put register writes in place by interrupt since dev.9; that wasn't fast enough (dev.21, [amiga.md](amiga.md)).
+
+### Added
+- A model of the A1200's Gayle running Kickstart's detection against the register table, in the simulation tests, and that branch's notes and captures.
+
+### Tested
+- Native tests: 118,031 checks, 0 failures. Simulation: 615 passed, 8 of them Gayle's. Core 1's layout is where it was, so no speed run is needed.
+
+- **On the A1200, from the 44-pin header of a second rev 0.4 board** (the buffered adapter, USB for the console): Workbench, and Cannon Fodder from the second partition; 813 commands, none failed, 2,252 sectors checked on the cable, 0 bad. But of 4 power-ons one was 18 s slow and one found no drive (dev.21).
+
 ## [0.37.0-dev.18] - 2026-12-28 (branch `iordy-watchdog-strobes`)
 
 ### Fixed

@@ -26,7 +26,7 @@ The listen-only build (`pio run -e bb48`) records every IDE register access it s
 | ICL HRA 386 (1992) | 16-bit ISA card, PIO 0 | MS-DOS 5 from a copy of its own disk; the benchmark and a soak; the CD-ROM as device 1 (7th Guest, Sam & Max) | Works, with `isa = on` and the IOCS16# wire |
 | Pentium 200 | Intel PIIX, PIO 3 | Windows 95 from a copy of its own disk, with Windows' own disk driver | Works, with early answers (the PIIX ignores IORDY) |
 | Evesham, Athlon XP 2000+ | On the motherboard, PIO 3 and DMA | MS-DOS and the benchmark; Doom from the CD-ROM; Windows 98 SE installed from its CD and run with DMA; the default settings learning the PC; the IDE Synth link | Works (Windows 98 needs `MaxPhysPage` with more than 512 MB of RAM) |
-| Amiga 1200 | Gayle | Workbench from a whole CF card served as a split image; games from its second partition | Works on the development branch `amiga` (register table, `iordy = off`); not yet released |
+| Amiga 1200 | Gayle | Workbench from a whole CF card served as a split image; games from its second partition | Works on the development branch `amiga-1200` (register table, `iordy = off`); not yet released |
 
 What each machine needed, and the dead ends: [retro-test.md](retro-test.md).
 

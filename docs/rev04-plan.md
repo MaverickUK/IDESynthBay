@@ -16,7 +16,7 @@ The first board arrived on 11 Dec and runs branch `rev04-firmware` (0.35.3-dev.1
 | 5. PDIAG# (33), CSEL (42) | read only, for `p` | `CSEL=0` on the adapter's cable, `PDIAG#=1` |
 | 1. IOCS16# (GPIO 2) | done since 0.20.0 (`iocs16.pio`) | works on the ICL 386's ISA card with no added wire (28 Dec) |
 | 4. Series resistors (0 Ω fitted) | none needed | not yet looked at with a scope |
-| 2. The 44-pin header, 8. Molex and 44-pin power | none needed | Molex runs the board in the Packard Bell, alone and with USB, neither feeding the other (27 Dec); the 44-pin header not yet tried |
+| 2. The 44-pin header, 8. Molex and 44-pin power | none needed | Molex runs the board in the Packard Bell, alone and with USB, neither feeding the other (27 Dec); the 44-pin header runs the Amiga 1200, on its own power too (28 Dec) |
 | 9. IORDY's backup pull-up (R53) | none needed | not yet |
 | 7. PSRAM (GPIO 47) | set-up and pattern test (branch `psram`) | `psram=8192K`; the pattern test clean for an hour (870 passes) beside a card soak |
 | 6. CD audio (GPIO 44-45) | done (branch `cd-audio`, 0.37.0-dev.11 to dev.16) | on the Pentium 200 with an AWE32, in Windows 95: Monkey Island's music, the volume, and music during a file copy from the same disc |
@@ -90,7 +90,7 @@ A project of its own: BIN/CUE images' audio tracks, played to the sound card's C
 
 - **The card's power switch when a card stops mid-run.** Today the power is cut only when a card won't start. A card that stops answering in use (a warm restart left one stuck with SdFat code 23) is restarted without a power cycle: try a power cycle there too, before calling it lost.
 - **The series resistors (4):** with a scope on DD and the strobes during a DMA read burst, and on the Amiga, choose values (ATA's 22-33 Ω to start), fit them, and rerun the speed tests and a DMA soak.
-- **The 44-pin header and the Amiga 1200** (step 8), when at that machine.
+- ~~**The 44-pin header and the Amiga 1200** (step 8), when at that machine.~~ Done, 28 Dec (0.37.0-dev.21), on the header's own power too.
 - **Why this card soak ran faster than rev 0.3's** (2.1 MB/s writes and 3.2 reads, against 1.9 and 2.9 on 18 Nov): that run was from Windows on 0.35.0, this one from the Mac on 0.35.2. Short soaks with the same seed (`HDDPRO_SEED=1077978832`), A-B-A, 0.35.0's `pcb_drive` against this build on rev 0.4, would separate the firmware from the host and the card.
 
 ## Merging `rev04-firmware` (done)

@@ -5,6 +5,7 @@
 #include "table_rules.h"
 
 using table_rules::BusyHold;
+using table_rules::HotStay;
 using table_rules::readsBack;
 
 TEST(test_table_hold_lasts_its_time) {
@@ -52,7 +53,98 @@ TEST(test_table_stream_never_ends_before_the_host_reads) {
     }
 }
 
+// A host that writes Device every `period` cycles until Status changes, which
+// takes a whole pass of core 1's loop after it has taken a write. Returns the
+// cycles until then, or 0 if it hadn't after 100 ms. The interrupt comes first
+// whenever a write has arrived; 200 MHz. It costs INTERRUPT cycles and EACH for
+// every write it goes over: the new ones, or with `rescan` (dev.22) all that the
+// loop hasn't taken. The loop takes one in TAKE. The costs are estimates.
+static uint32_t cyclesUntilSelected(uint32_t budget, uint32_t period, bool rescan) {
+    constexpr uint32_t HOT = 2000, INTERRUPT = 60, EACH = 10, TAKE = 60, PASS = 1000, LIMIT = 20'000'000;
+    uint32_t waiting = 0, fresh = 0, take = 0;
+    HotStay hot;
+    hot.setup(HOT, budget);
+    bool pending = false, inside = false, taken = false;
+    uint32_t entry = 0, pass = 0;
+    for (uint32_t now = 0; now < LIMIT; ++now) {
+        const bool write = now % period == 0;
+        waiting += write;
+        fresh += write;
+        if (inside) {
+            if (entry) {
+                --entry;
+                pending |= write;
+                if (!entry) hot.begin(now);
+            } else if (write) {
+                hot.wrote(now);
+                fresh = 0;
+            } else if (!hot.staying(now)) {
+                hot.end(now);
+                inside = false;
+            }
+            continue;
+        }
+        pending |= write;
+        if (pending) {
+            pending = false;
+            inside = true;
+            entry = INTERRUPT + EACH * (rescan ? waiting : fresh);
+            fresh = 0;
+            continue;
+        }
+        if (pass == 0 && waiting) {
+            if (++take == TAKE) {
+                take = 0;
+                --waiting;
+            }
+            continue;
+        }
+        if (pass == 0) {
+            hot.caughtUp();  // every write so far is the device's
+            taken = true;
+        }
+        if (++pass == PASS) {
+            if (taken) return now;
+            pass = 0;
+        }
+    }
+    return 0;
+}
+
+// The Packard Bell's BIOS, 28 Dec 2026: with no limit the drive never answered.
+TEST(test_table_hot_stay_lets_the_loop_run) {
+    CHECK_EQ(cyclesUntilSelected(~0u, 400, false), 0u);  // dev.21: frozen
+    CHECK_EQ(cyclesUntilSelected(10'000, 300, true), 0u);  // dev.22: starved (its ring's wrap let the PC go on, in up to 1 s)
+    for (uint32_t period = 250; period <= 4000; period += 50) {
+        const uint32_t cycles = cyclesUntilSelected(10'000, period, false);
+        CHECK(cycles > 0 && cycles < 40'000);  // within 200 us
+    }
+}
+
+// What the stay is for (an Amiga 1200): the next write within the time finds it.
+TEST(test_table_hot_stay_waits_for_the_next_write) {
+    HotStay hot;
+    hot.setup(2000, 10'000);
+    uint32_t now = ~0u - 1500;  // wraps
+    hot.begin(now);
+    for (int i = 0; i < 7; ++i) {
+        now += 1200;
+        CHECK(hot.staying(now));
+        hot.wrote(now);
+    }
+    CHECK(!hot.staying(now + 2000));  // nothing more
+    hot.end(now + 2000);
+    hot.begin(now + 2100);
+    CHECK(!hot.staying(now + 2100));  // all used: the loop's turn
+    hot.end(now + 2100);
+    hot.caughtUp();
+    hot.begin(now + 2200);
+    CHECK(hot.staying(now + 2300));
+}
+
 void run_table_rules_tests() {
+    RUN(test_table_hot_stay_lets_the_loop_run);
+    RUN(test_table_hot_stay_waits_for_the_next_write);
     RUN(test_table_stream_never_ends_before_the_host_reads);
     RUN(test_table_hold_lasts_its_time);
     RUN(test_table_hold_restarts_and_wraps);

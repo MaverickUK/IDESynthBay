@@ -70,6 +70,7 @@ constexpr uint32_t WRING_WORDS = (1u << WRING_BITS) / 4;
 // start-up: only words the channel has written are read.
 alignas(1u << WRING_BITS) __attribute__((section(".ram_rings.wring"))) uint32_t s_wring_buf[WRING_WORDS];
 uint32_t s_wring_read = 0;
+table_rules::HotStay s_hot;  // how long writeArrived may stay
 
 // bus_observer's ring, read from here for Status reads (its own position).
 const uint32_t* s_obs_ring = nullptr;
@@ -113,7 +114,7 @@ void writeArrived();  // core 1's interrupt, below
 
 }  // namespace
 
-void begin() {
+void begin(bool iordy) {
     // The bus pins as ide_bus leaves them: inputs with no pulls (never pull-
     // downs: RP2350 erratum E9), INTRQ released for updateIntrq.
     for (unsigned pin = cfg::BUS_FIRST_PIN; pin <= cfg::BUS_LAST_PIN; ++pin) {
@@ -138,7 +139,18 @@ void begin() {
     s_d = uint(pio_claim_unused_sm(s_pio, true));
 
     for (unsigned i = 0; i < 16; ++i) pio_gpio_init(s_pio, cfg::PIN_DD0 + i);
-    pio_gpio_init(s_pio, cfg::PIN_IORDY);
+    // IORDY is D's only for hosts that may look at it during a strobe. An Amiga
+    // 1200's Gayle checks it before each one and starts no access while it's low,
+    // and D pulls it low for 80 ns at every read that isn't the data register's
+    // (the A1200's clock chip's strobes too), after which a weak pull-up takes
+    // microseconds to raise it. With `iordy = off` the pin stays SIO's input
+    // (gpio_init above), so D's side-set reaches no pin (docs/amiga.md).
+    // Its pull-up is for boards without R53 (PCB rev 0.3): a buffered adapter
+    // passes a floating line to Gayle as low. Pull-ups are safe (E9 is pull-downs).
+    if (iordy)
+        pio_gpio_init(s_pio, cfg::PIN_IORDY);
+    else
+        gpio_pull_up(cfg::PIN_IORDY);
     pio_sm_set_pins_with_mask(s_pio, s_d, 0, 1u << cfg::PIN_IORDY);  // IORDY's value 0: an output pulls it low
     pio_sm_set_pindirs_with_mask(s_pio, s_d, 0, DRIVEN_PINS);       // everything released
     // DIOR# skips the input synchroniser, so D pulls IORDY low inside tA (35 ns)
@@ -271,6 +283,8 @@ void begin() {
     // Core 1's interrupt at each write (this runs on core 1), for the registers
     // that read back as written. W's FIFO is non-empty only until its channel
     // has taken the word, but the pending interrupt stays.
+    const uint32_t cycles_per_us = clock_get_hz(clk_sys) / 1000000;
+    s_hot.setup(cfg::TABLE_HOT_US * cycles_per_us, cfg::TABLE_HOT_MAX_US * cycles_per_us);
     irq_set_exclusive_handler(uint(PIO_IRQ_NUM(s_wpio, 0)), writeArrived);
     writeInterrupt(true);
     irq_set_enabled(uint(PIO_IRQ_NUM(s_wpio, 0)), true);
@@ -353,13 +367,54 @@ __attribute__((always_inline)) inline void pendingWrites(Put put) {
 // A write has arrived: into the table at once, for a host that reads it straight
 // back; the device gets it from the ring as before. Not while busy, when a drive
 // ignores register writes. Core 1's only interrupt that touches the table.
+//
+// After a register write it stays, and puts the ones that follow in the table
+// within about 100 ns, until a write that isn't a register's (a Command) or
+// cfg::TABLE_HOT_US with none, and never past HotStay's limit. publish() holds the interrupt off for over a
+// microsecond, and the write before is what makes core 1 publish: an Amiga
+// 1200 writes Device, then LBA Mid, and reads LBA Mid back at once, and found
+// the old value in most of its starts (28 Dec 2026, docs/amiga.md).
+uint32_t s_seen = 0;  // the ring's position as this interrupt last left it
 CORE1_RAM_TABLE void writeArrived() {
+    const volatile uint32_t& write_addr = dma_hw->ch[s_wring].write_addr;
+    const uint32_t ring = uint32_t(uintptr_t(s_wring_buf));
+    uint32_t seen = (write_addr - ring) / 4;
+    const uint32_t from = s_seen;
+    s_seen = seen;
     if (s_shown_busy || busyOwed()) return;
     PIO pio = s_pio;
-    pendingWrites([pio](unsigned reg, uint32_t value) {
-        const uint32_t entry = DRIVE | value | at(DATA_ADDRESS + reg);
-        pio->rxf_putget[reg < 4 ? s_r0 : s_r1][reg & 3] = entry;
-    });
+    const uint r0 = s_r0, r1 = s_r1;
+    auto put = [pio, r0, r1](unsigned reg, uint32_t value) __attribute__((always_inline)) {
+        pio->rxf_putget[reg < 4 ? r0 : r1][reg & 3] = DRIVE | value | at(DATA_ADDRESS + reg);
+    };
+    // Only the writes since last time: publish() puts in the older ones the loop
+    // hasn't taken. Going over all of those here took longer with each one, and
+    // left the loop almost no time while a host kept writing (dev.22).
+    for (uint32_t i = from; i != seen; i = (i + 1) % WRING_WORDS) {
+        const uint32_t sample = s_wring_buf[i];
+        if (const unsigned reg = table_rules::readsBack(sample)) put(reg, sample & 0xFF);
+    }
+    if (from == seen || !table_rules::readsBack(s_wring_buf[(seen + WRING_WORDS - 1) % WRING_WORDS])) return;
+    s_hot.begin(m33_hw->dwt_cyccnt);
+    bool registers = true;  // until a Command
+    while (registers && s_hot.staying(m33_hw->dwt_cyccnt)) {
+        const uint32_t written = (write_addr - ring) / 4;
+        if (written == seen) continue;
+        [[maybe_unused]] const uint32_t settle = write_addr;  // the address moves as the word is sent: a few cycles for it to land
+        while (seen != written) {
+            const uint32_t sample = s_wring_buf[seen];
+            seen = (seen + 1) % WRING_WORDS;
+            s_seen = seen;
+            const unsigned reg = table_rules::readsBack(sample);
+            if (!reg) {  // a Command: core 1's loop must have it. Any after it interrupt again
+                registers = false;
+                break;
+            }
+            put(reg, sample & 0xFF);
+        }
+        s_hot.wrote(m33_hw->dwt_cyccnt);
+    }
+    s_hot.end(m33_hw->dwt_cyccnt);
 }
 
 }  // namespace
@@ -398,7 +453,10 @@ CORE1_RAM_TABLE void publish(const Image& device) {
 
 CORE1_RAM_TABLE bool popWrite(uint32_t& sample) {
     uint32_t written = (dma_hw->ch[s_wring].write_addr - uint32_t(uintptr_t(s_wring_buf))) / 4;
-    if (written == s_wring_read) return false;
+    if (written == s_wring_read) {
+        s_hot.caughtUp();
+        return false;
+    }
     sample = s_wring_buf[s_wring_read];
     s_wring_read = (s_wring_read + 1) % WRING_WORDS;
     return true;
@@ -465,6 +523,18 @@ CORE1_RAM_TABLE void restart() {
     // stay BSY for a command nobody will take (busyOwed).
     if (!dmaBusy(s_c1)) armCommandBusy();
     hw_set_bits(&s_pio->ctrl, mask);
+}
+
+// RESET# released: nothing written before it counts. A host powering up can put
+// glitches on DIOW# with the address moving (an Amiga 1200, 28 Dec 2026). C
+// decides at the strobe's start and W samples at its end, so C can take one for
+// a Command write that never reaches W's ring: its busy write has fired, no
+// command comes to account for it, and Status stays BSY (busyOwed) with the
+// host's register writes ignored, until the host sends a command regardless.
+CORE1_RAM_TABLE void afterReset() {
+    s_wring_read = (dma_hw->ch[s_wring].write_addr - uint32_t(uintptr_t(s_wring_buf))) / 4;
+    while ((s_wpio->flevel >> (s_c * 8 + 4)) & 0xF) (void)s_wpio->rxf[s_c];
+    if (!dmaBusy(s_c1)) armCommandBusy();
 }
 
 CORE1_RAM_TABLE void armCommandBusy() {
@@ -544,5 +614,55 @@ CORE1_RAM_TABLE void stopDataOut() {
 
 CORE1_RAM_TABLE uint32_t blocksIn() { return s_blocks_in; }
 CORE1_RAM_TABLE uint32_t blocksOut() { return s_blocks_out; }
+
+// ---- Core 0: console `R` ------------------------------------------------------------
+
+// The newest `count` words of a ring, oldest first, each as the access it was:
+// register (0-7 the command block, c0-c7 the control block, -- no chip select)
+// and DD; runs of the same one as xN. Bits 0-20 are the same in both rings.
+static void printRing(Print& out, const char* name, const uint32_t* ring, uint32_t words, uint32_t written, uint32_t count) {
+    out.printf("TABLE %s", name);
+    uint32_t last = ~0u;
+    unsigned run = 0, on_line = 0;
+    auto flush = [&]() {
+        if (!run) return;
+        const uint32_t address = (last >> 16) & 0x1F;  // DA2-0, CS0#, CS1#
+        const unsigned cs = address >> 3, da = address & 7;
+        out.printf(cs == 2 ? " %u=%04lx" : cs == 1 ? " c%u=%04lx" : " -%u=%04lx", da, (unsigned long)(last & 0xFFFF));
+        if (run > 1) out.printf("x%u", run);
+        if (++on_line % 16 == 0) out.printf("\nTABLE %s", name);
+    };
+    for (uint32_t k = count; k > 0; --k) {
+        const uint32_t word = ring[(written + words - k) % words] & 0x1FFFFF;
+        if (word == last) {
+            ++run;
+            continue;
+        }
+        flush();
+        last = word;
+        run = 1;
+    }
+    flush();
+    out.println();
+}
+
+// For a host that sends no commands: the last register writes and reads on the
+// bus, and C's busy write (the entries can't be read back in this FIFO mode). In flash; only reads, and only
+// what the hardware and core 1 keep anyway. The rings hold junk from before
+// they first filled.
+void printState(Print& out) {
+    if (!s_running) {
+        out.println("TABLE not running");
+        return;
+    }
+    const uint32_t written = (dma_hw->ch[s_wring].write_addr - uint32_t(uintptr_t(s_wring_buf))) / 4;
+    out.printf("TABLE c1_armed=%d c1_fired=%d c_waiting=%lu shown_busy=%d in=%d out=%d writes_waiting=%lu reads_behind=%lu\n", s_c1_armed,
+               !dmaBusy(s_c1), (unsigned long)((s_wpio->flevel >> (s_c * 8 + 4)) & 0xF), s_shown_busy, s_in_active, s_out_active,
+               (unsigned long)((written - s_wring_read) % WRING_WORDS), (unsigned long)(observerPosition() - s_obs_count));
+    printRing(out, "writes", s_wring_buf, WRING_WORDS, written, 64);
+    if (s_obs_ring)
+        printRing(out, "reads", s_obs_ring, s_obs_words,
+                  (dma_hw->ch[s_obs_dma].write_addr - uint32_t(uintptr_t(s_obs_ring))) / 4, 128);
+}
 
 }  // namespace ide_table

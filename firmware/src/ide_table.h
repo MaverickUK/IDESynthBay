@@ -6,14 +6,17 @@
 // CD-ROM or both, without DMA.
 #pragma once
 
+#include <Arduino.h>
+
 #include <cstdint>
 
 namespace ide_table {
 
 // The bus pins, the read side's four state machines, the write side's three
 // and their DMA channels. In place of ide_bus::begin(); INTRQ is set up as
-// ide_bus leaves it (ide_bus::updateIntrq drives it).
-void begin();
+// ide_bus leaves it (ide_bus::updateIntrq drives it). `iordy` false (`iordy =
+// off`, an Amiga 1200): IORDY is never driven, only pulled up weakly.
+void begin(bool iordy);
 // The write side's PIO block, claimed by begin() (pio_plan's table_write).
 bool running();
 // Once bus_observer has started: core 1 reads Status reads from its ring.
@@ -47,6 +50,9 @@ bool statusReadSince(uint32_t since);
 void stop();
 void restart();
 void armCommandBusy();
+// As RESET# is released: writes from before it dropped, and C armed again if a
+// glitch had set it off. Before the next publish.
+void afterReset();
 // INTRQ (R1 lowers it as Status is answered): set when the device's interrupt changes.
 uint32_t intrqRises();  // times core 1 drove INTRQ high (tableIntrq calls setIntrq only on a change)
 void setIntrq(bool asserted, bool driven);  // fired, and the command not yet taken
@@ -71,5 +77,7 @@ uint32_t blocksOut();
 // Status reads that found the drive busy (hosts that check it straight after a
 // block or a command, which the busy hold is for).
 uint32_t busyStatusReads();
+// Console `R`, core 0: the last writes and reads on the bus, and C.
+void printState(Print& out);
 
 }  // namespace ide_table
