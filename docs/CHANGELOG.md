@@ -12,9 +12,8 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 ### Tested
 - Native tests: 118,119 checks, 0 failures; one reproduces dev.22's delay. Simulation: 618 passed.
 - **On the Packard Bell:** the start-up's switches from the CD-ROM to C: take 0.00 and 0.02 s again, as on dev.16, and Doom's in MS-DOS 0.08 s (1.01 on dev.22). Windows 95 started, Doom ran from the CD, `DIR C:` and `DIR D:` in turn worked. 6,809 commands, 20,226 sectors checked on the cable, 0 bad, no card dropouts.
-
-### Owed
-- On the A1200: its starts again. The speed run, then core 1's layout (only `.bss` moved).
+- **On the A1200:** 10 starts of 10 to Workbench, the first command 1.07-1.08 s after each reset, as on dev.21. Cannon Fodder ran. 3,188 commands, none failed; 7,792 sectors checked on the cable, 0 bad; no card dropouts.
+- **Speed:** as dev.18 and dev.21, measured the same day, on the register table and by multiword DMA ([speed-log.md](speed-log.md)). Core 1's layout is recorded.
 
 ## [0.37.0-dev.22] - 2026-12-28 (branch `amiga-1200`)
 

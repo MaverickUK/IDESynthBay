@@ -1,6 +1,6 @@
 # The Amiga 1200
 
-**Status, 28 Dec 2026 (branch `amiga-1200`): on 0.37.0-dev.21 the A1200 boots to Workbench from PCB rev 0.4's 44-pin header, 11 starts out of 11, and runs a game from the second partition.** (dev.19 and dev.20 often found no drive at power-on: below.) On 21 Nov 2026 the A1200 booted to Workbench on PCB rev 0.3 with branch `amiga` of the older HDD Synth Pro repository (0.36.0-dev.12), and ran a game from the whole CF card's image. Sections 1-8 are that work, with its version numbers, settings and line references as they were then.
+**Status, 28 Dec 2026 (branch `amiga-1200`): on 0.37.0-dev.21 the A1200 boots to Workbench from PCB rev 0.4's 44-pin header, 11 starts out of 11, and runs a game from the second partition; on dev.23, which mends what dev.21 broke on a PC with a CD-ROM, 10 of 10.** (dev.19 and dev.20 often found no drive at power-on: below.) On 21 Nov 2026 the A1200 booted to Workbench on PCB rev 0.3 with branch `amiga` of the older HDD Synth Pro repository (0.36.0-dev.12), and ran a game from the whole CF card's image. Sections 1-8 are that work, with its version numbers, settings and line references as they were then.
 
 **What differs from that branch:**
 - **`iordy = off` with the register table never drives IORDY** (section 6), and the RP2350's pull-up is on whenever `iordy = off`. PCB rev 0.4 has R53 as well.

@@ -356,6 +356,18 @@ Core 1's hard disk functions are where they were; `.bss` starts 320 bytes later.
 - On the register table dev.21's cable checks: 55,079 sectors, 0 bad.
 - PIO on early answers was measured by accident (the board started before the adapter was on it, so it found no DMARQ); dev.18 wasn't.
 
+## 0.37.0-dev.23: the interrupt's stays limited, and only new writes in it (28 Dec 2026)
+
+The same board, adapter, Mac and method as dev.21 above, about an hour later, so its dev.18 and dev.21 rows are the controls. Four runs each, the first left out.
+
+| Build | Mode | Sequential read, MB/s | Random 4 KB, IOPS | Write, MB/s |
+|---|---|---|---|---|
+| 0.37.0-dev.23 | multiword DMA 2 | 6.64, 6.68, 6.67 | 846, 836, 862 | 12.18, 12.17, 12.20 |
+| 0.37.0-dev.23 | register table | 1.64, 1.64, 1.64 | 80.1, 80.1, 80.1 | 1.78, 1.78, 1.78 |
+
+- No change. The layout is recorded for both drive builds (only `.bss` moved).
+- On the register table: 55,072 sectors checked on the cable, 0 bad.
+
 ## Ceilings on this adapter
 
 A 64 KB sequential read, if our part took no longer than each mode's cycle time allows, with the adapter's 10.7 ms per command and ~70 µs per sector unchanged:
