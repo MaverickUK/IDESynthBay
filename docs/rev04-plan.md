@@ -90,7 +90,7 @@ A project of its own: BIN/CUE images' audio tracks, played to the sound card's C
 
 - **The card's power switch when a card stops mid-run.** Today the power is cut only when a card won't start. A card that stops answering in use (a warm restart left one stuck with SdFat code 23) is restarted without a power cycle: try a power cycle there too, before calling it lost.
 - **The series resistors (4):** with a scope on DD and the strobes during a DMA read burst, and on the Amiga, choose values (ATA's 22-33 Ω to start), fit them, and rerun the speed tests and a DMA soak.
-- **The 44-pin header and the Amiga 1200** (step 8), when at that machine.
+- ~~**The 44-pin header and the Amiga 1200** (step 8), when at that machine.~~ Done, 28 Dec (0.37.0-dev.21), on the header's own power too.
 - **Why this card soak ran faster than rev 0.3's** (2.1 MB/s writes and 3.2 reads, against 1.9 and 2.9 on 18 Nov): that run was from Windows on 0.35.0, this one from the Mac on 0.35.2. Short soaks with the same seed (`HDDPRO_SEED=1077978832`), A-B-A, 0.35.0's `pcb_drive` against this build on rev 0.4, would separate the firmware from the host and the card.
 
 ## Merging `rev04-firmware` (done)

@@ -4,6 +4,29 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.23] - 2026-12-28 (branch `amiga-1200`)
+
+### Fixed
+- **The rest of dev.21's delay from the CD-ROM to C:.** On dev.22 the Packard Bell's BIOS still waited 0.23, 0.75 and 1.01 s at these switches (0.00 and 0.02 s on dev.16). The interrupt went over every write core 1's loop hadn't taken, so it took longer with each one and left the loop almost no time. It now takes only the new ones; `publish` puts in the rest, as before. Confirmed on the PC (below).
+
+### Tested
+- Native tests: 118,119 checks, 0 failures; one reproduces dev.22's delay. Simulation: 618 passed.
+- **On the Packard Bell:** the start-up's switches from the CD-ROM to C: take 0.00 and 0.02 s again, as on dev.16, and Doom's in MS-DOS 0.08 s (1.01 on dev.22). Windows 95 started, Doom ran from the CD, `DIR C:` and `DIR D:` in turn worked. 6,809 commands, 20,226 sectors checked on the cable, 0 bad, no card dropouts.
+
+### Owed
+- On the A1200: its starts again. The speed run, then core 1's layout (only `.bss` moved).
+
+## [0.37.0-dev.22] - 2026-12-28 (branch `amiga-1200`)
+
+### Fixed
+- **dev.21 could stop answering a PC that keeps selecting a drive until its Status changes.** The Packard Bell's BIOS does, going from the CD-ROM to C:. Each Device write made dev.21's interrupt wait 10 us more, so core 1's loop never ran and the PC went on reading the CD-ROM's Status (40h). Start-up had two pauses of 32 and 34 s (0.00 and 0.02 s on dev.16), and MS-DOS froze starting Doom from the CD. All the interrupt's stays together now get 50 us (`cfg::TABLE_HOT_MAX_US`) until the loop has taken every write (`table_rules::HotStay`).
+- In the same interrupt, a register read that gives the DMA's word time to land was dropped by the compiler.
+
+### Tested
+- Native tests: 118,121 checks, 0 failures; one reproduces the freeze with dev.21's rule. Simulation: 618 passed.
+
+- **On the Packard Bell:** Windows 95 at its usual speed (command 4,000 at 46.4 s; 46.9 and 47.4 on dev.16), and Doom ran from the CD in MS-DOS. 9,801 commands, 33,430 sectors checked on the cable, 0 bad, no card dropouts. Dev.21's two slow reads under Windows (0.4 and 2.9 s) didn't come back; their cause isn't known.
+
 ## [0.37.0-dev.21] - 2026-12-28 (branch `amiga-1200`)
 
 ### Fixed
@@ -12,12 +35,14 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 ### Tested
 - Native tests: 118,031 checks, 0 failures. Simulation: 618 passed.
 - **On the A1200:** 11 starts in a row to Workbench, the first command 1.07-1.09 s after each reset, as in November. Cannon Fodder ran. 3,360 commands, none failed; 8,235 sectors checked on the cable, 0 bad; no card dropouts.
+- **Speed:** as dev.18, measured the same day, on the register table (1.64 MB/s reads, 1.78 writes) and by multiword DMA ([speed-log.md](speed-log.md)). Core 1's layout is recorded.
+- **On the A1200's own power** (header pins 41-42, USB unplugged): Workbench at the first start, and Cannon Fodder ran.
 
 ### Known issues
 - **The bus observer can report good image sectors as bad** (`BUSERR`) when it has skipped samples: it takes the closest of the copies it has kept, and stays one sector out for the next. Seen once on the A1200; both reports match the neighbouring sectors' contents bit for bit, so the data was right.
 
 ### Owed
-- A speed run, then the layout recorded: `.bss` moved, core 1's functions didn't.
+- ~~A start on the Packard Bell, which runs on the register table too.~~ It froze there: dev.22.
 
 ## [0.37.0-dev.20] - 2026-12-28 (branch `amiga-1200`)
 

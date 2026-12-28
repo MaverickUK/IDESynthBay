@@ -179,6 +179,9 @@ constexpr uint32_t TABLE_BSY_US = 10;
 // waits for the next one (ide_table.cpp, writeArrived). An A1200's Kickstart
 // leaves 6 us between its Device write and the one it reads back.
 constexpr uint32_t TABLE_HOT_US = 10;
+// And how long it may wait in all before core 1's loop must have caught up with
+// the writes (table_rules.h, HotStay).
+constexpr uint32_t TABLE_HOT_MAX_US = 50;
 
 // The BB48's LED is the drive's activity light: lit while a command runs, and
 // for at least this long, so a command of a few microseconds still shows.

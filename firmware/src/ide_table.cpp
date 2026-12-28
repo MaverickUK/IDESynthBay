@@ -70,7 +70,7 @@ constexpr uint32_t WRING_WORDS = (1u << WRING_BITS) / 4;
 // start-up: only words the channel has written are read.
 alignas(1u << WRING_BITS) __attribute__((section(".ram_rings.wring"))) uint32_t s_wring_buf[WRING_WORDS];
 uint32_t s_wring_read = 0;
-uint32_t s_hot_cycles = 0;  // cfg::TABLE_HOT_US (writeArrived)
+table_rules::HotStay s_hot;  // how long writeArrived may stay
 
 // bus_observer's ring, read from here for Status reads (its own position).
 const uint32_t* s_obs_ring = nullptr;
@@ -283,7 +283,8 @@ void begin(bool iordy) {
     // Core 1's interrupt at each write (this runs on core 1), for the registers
     // that read back as written. W's FIFO is non-empty only until its channel
     // has taken the word, but the pending interrupt stays.
-    s_hot_cycles = cfg::TABLE_HOT_US * (clock_get_hz(clk_sys) / 1000000);
+    const uint32_t cycles_per_us = clock_get_hz(clk_sys) / 1000000;
+    s_hot.setup(cfg::TABLE_HOT_US * cycles_per_us, cfg::TABLE_HOT_MAX_US * cycles_per_us);
     irq_set_exclusive_handler(uint(PIO_IRQ_NUM(s_wpio, 0)), writeArrived);
     writeInterrupt(true);
     irq_set_enabled(uint(PIO_IRQ_NUM(s_wpio, 0)), true);
@@ -369,7 +370,7 @@ __attribute__((always_inline)) inline void pendingWrites(Put put) {
 //
 // After a register write it stays, and puts the ones that follow in the table
 // within about 100 ns, until a write that isn't a register's (a Command) or
-// cfg::TABLE_HOT_US with none. publish() holds the interrupt off for over a
+// cfg::TABLE_HOT_US with none, and never past HotStay's limit. publish() holds the interrupt off for over a
 // microsecond, and the write before is what makes core 1 publish: an Amiga
 // 1200 writes Device, then LBA Mid, and reads LBA Mid back at once, and found
 // the old value in most of its starts (28 Dec 2026, docs/amiga.md).
@@ -378,7 +379,7 @@ CORE1_RAM_TABLE void writeArrived() {
     const volatile uint32_t& write_addr = dma_hw->ch[s_wring].write_addr;
     const uint32_t ring = uint32_t(uintptr_t(s_wring_buf));
     uint32_t seen = (write_addr - ring) / 4;
-    const bool news = seen != s_seen;
+    const uint32_t from = s_seen;
     s_seen = seen;
     if (s_shown_busy || busyOwed()) return;
     PIO pio = s_pio;
@@ -386,23 +387,34 @@ CORE1_RAM_TABLE void writeArrived() {
     auto put = [pio, r0, r1](unsigned reg, uint32_t value) __attribute__((always_inline)) {
         pio->rxf_putget[reg < 4 ? r0 : r1][reg & 3] = DRIVE | value | at(DATA_ADDRESS + reg);
     };
-    pendingWrites(put);
-    if (!news || !table_rules::readsBack(s_wring_buf[(seen + WRING_WORDS - 1) % WRING_WORDS])) return;
-    const uint32_t hot_cycles = s_hot_cycles;
-    for (uint32_t since = m33_hw->dwt_cyccnt; m33_hw->dwt_cyccnt - since < hot_cycles;) {
+    // Only the writes since last time: publish() puts in the older ones the loop
+    // hasn't taken. Going over all of those here took longer with each one, and
+    // left the loop almost no time while a host kept writing (dev.22).
+    for (uint32_t i = from; i != seen; i = (i + 1) % WRING_WORDS) {
+        const uint32_t sample = s_wring_buf[i];
+        if (const unsigned reg = table_rules::readsBack(sample)) put(reg, sample & 0xFF);
+    }
+    if (from == seen || !table_rules::readsBack(s_wring_buf[(seen + WRING_WORDS - 1) % WRING_WORDS])) return;
+    s_hot.begin(m33_hw->dwt_cyccnt);
+    bool registers = true;  // until a Command
+    while (registers && s_hot.staying(m33_hw->dwt_cyccnt)) {
         const uint32_t written = (write_addr - ring) / 4;
         if (written == seen) continue;
-        (void)write_addr;  // the address moves as the word is sent: a few cycles for it to land
+        [[maybe_unused]] const uint32_t settle = write_addr;  // the address moves as the word is sent: a few cycles for it to land
         while (seen != written) {
             const uint32_t sample = s_wring_buf[seen];
             seen = (seen + 1) % WRING_WORDS;
             s_seen = seen;
             const unsigned reg = table_rules::readsBack(sample);
-            if (!reg) return;  // a Command: core 1's loop must have it. Any after it interrupt again
+            if (!reg) {  // a Command: core 1's loop must have it. Any after it interrupt again
+                registers = false;
+                break;
+            }
             put(reg, sample & 0xFF);
         }
-        since = m33_hw->dwt_cyccnt;
+        s_hot.wrote(m33_hw->dwt_cyccnt);
     }
+    s_hot.end(m33_hw->dwt_cyccnt);
 }
 
 }  // namespace
@@ -441,7 +453,10 @@ CORE1_RAM_TABLE void publish(const Image& device) {
 
 CORE1_RAM_TABLE bool popWrite(uint32_t& sample) {
     uint32_t written = (dma_hw->ch[s_wring].write_addr - uint32_t(uintptr_t(s_wring_buf))) / 4;
-    if (written == s_wring_read) return false;
+    if (written == s_wring_read) {
+        s_hot.caughtUp();
+        return false;
+    }
     sample = s_wring_buf[s_wring_read];
     s_wring_read = (s_wring_read + 1) % WRING_WORDS;
     return true;

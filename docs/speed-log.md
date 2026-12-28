@@ -340,6 +340,22 @@ Since dev.6, `loop1` grew 12 bytes in its start-up lines, core 0's block shrank 
 - `g_device_mem`, which holds the sector buffers, is no longer on a 32-byte boundary in dev.16 (it was, by chance, in dev.6). With the two builds this close, that wasn't followed up.
 - One round of each, not A-B-A; the hub was power-cycled between them. Not measured: PIO, the data lane, the register table.
 
+## 0.37.0-dev.21: the register table's write interrupt stays for the next write (28 Dec 2026)
+
+Core 1's hard disk functions are where they were; `.bss` starts 320 bytes later. A second rev 0.4 board, the JMicron on the Mac, the test disk; `-m speed` four times per build and mode, the first run left out; dev.18 built from `main` and run straight after as the control:
+
+| Build | Mode | Sequential read, MB/s | Random 4 KB, IOPS | Write, MB/s |
+|---|---|---|---|---|
+| 0.37.0-dev.21 | multiword DMA 2 | 6.67, 6.69, 6.67 | 844, 841, 837 | 12.15, 12.20, 12.20 |
+| 0.37.0-dev.18, the control | multiword DMA 2 | 6.70, 6.66, 6.69 | 851, 875, 890 | 12.13, 12.14, 12.14 |
+| 0.37.0-dev.21 | register table | 1.64, 1.64, 1.64 | 80.1, 80.1, 79.9 | 1.78, 1.78, 1.78 |
+| 0.37.0-dev.18, the control | register table | 1.64, 1.64, 1.64 | 79.7, 80.0, 79.8 | 1.78, 1.78, 1.78 |
+| 0.37.0-dev.21 | PIO 3, early answers | 1.17, 1.17, 1.17 | 74.5, 74.6, 74.8 | 1.07, 1.07, 1.07 |
+
+- The same on the register table, whose code changed. By DMA sequential speeds are within 0.5%; random reads averaged 3.6% lower, within what one build varies by. The layout is recorded for both drive builds.
+- On the register table dev.21's cable checks: 55,079 sectors, 0 bad.
+- PIO on early answers was measured by accident (the board started before the adapter was on it, so it found no DMARQ); dev.18 wasn't.
+
 ## Ceilings on this adapter
 
 A 64 KB sequential read, if our part took no longer than each mode's cycle time allows, with the adapter's 10.7 ms per command and ~70 µs per sector unchanged:
