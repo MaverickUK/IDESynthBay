@@ -596,3 +596,148 @@ def test_a_register_written_reads_straight_back(programs, write_programs, timing
     assert not run.errors
     assert run.results[0].read_value & 0xFF == 0x14
     assert run.results[2].read_value & 0xFF == want  # a pass behind, the driver gave up on the drive
+
+
+# ---- The Amiga 1200's Gayle (docs/amiga.md) ------------------------------------
+#
+# From the listen capture of a CF card booting the A1200 through its buffered
+# adapter (host/reference/a1200_cf_kickstart_listen.txt, 21 Nov 2026): chip
+# select 110-200 ns before each strobe and still valid during it (the buffer
+# cleans the lines), strobes of about 300 ns, accesses 1-1.5 us apart, IORDY
+# never waited for (`iordy = off`). Kickstart's detection writes a register and
+# reads it back within the same microsecond, and the A1200's clock chip shares
+# the strobes with no IDE chip select.
+
+GAYLE = dataclasses.replace(Mode0(), t1=150, t2=300, t0=1000, waits_for_iordy=False)
+GAYLE_FAST = dataclasses.replace(GAYLE, t1=110, t0=700)  # tighter than seen: a read-back 700 ns after its write
+
+
+def kickstart_round(device: int) -> list[Access]:
+    """One round of Kickstart's detection, as the capture has it: Device, then
+    Cylinder Low (LBA Mid) and Status read, then Cylinder Low written and read
+    back twice. Gayle writes 8-bit registers on both bytes."""
+    return [Access(True, "CMD", 6, device * 0x0101), Access(False, "CMD", 4), Access(False, "CMD", 7),
+            Access(True, "CMD", 4, 0x1212), Access(False, "CMD", 4),
+            Access(True, "CMD", 4, 0x3434), Access(False, "CMD", 4)]
+
+
+CLOCK_CHIP = [Access(True, "NONE", 7, 0x0404), Access(False, "NONE", 5), Access(True, "NONE", 6, 0x0101)]
+
+
+class Core1Writes:
+    """Core 1 in table mode, as far as register writes go: each sample W puts in
+    its ring reaches the table `latency_ns` later (ide_table.cpp's writeArrived,
+    core 1's interrupt at each write), or `hot_ns` later when another register
+    write came less than HOT_NS before (the interrupt is still there)."""
+
+    HOT_NS = 10_000  # cfg::TABLE_HOT_US
+
+    def __init__(self, writes: Writes, table: Table, latency_ns: float, hot_ns: float | None = None):
+        self.writes, self.table = writes, table
+        self.latency = int(latency_ns * 1000 / CYCLE_PS)
+        self.hot = self.latency if hot_ns is None else int(hot_ns * 1000 / CYCLE_PS)
+        self.last = None  # when the interrupt had the last register write
+        self.taken = 0
+        self.due: list[tuple[int, int]] = []
+        dma = writes.block.on_cycle
+
+        def on_cycle(block):
+            dma(block)
+            while self.taken < len(writes.ring):
+                hot = self.last is not None and block.cycle < self.last + self.HOT_NS * 1000 / CYCLE_PS
+                at_cycle = max(self.last or 0, block.cycle) + self.hot if hot else block.cycle + self.latency
+                self.due.append((at_cycle, writes.ring[self.taken]))
+                name, addr, _ = decode_write(writes.ring[self.taken])
+                self.last = at_cycle if name == "CMD" and 2 <= addr <= 6 else None
+                self.taken += 1
+            while self.due and self.due[0][0] <= block.cycle:
+                block_name, addr, value = decode_write(self.due.pop(0)[1])
+                if block_name == "CMD" and 2 <= addr <= 6:  # the registers a write reads back from
+                    table.load({("CMD", addr): value & 0xFF})
+
+        writes.block.on_cycle = on_cycle
+
+
+def run_gayle(programs, write_programs, accesses, timing=GAYLE, latency_ns=400.0, hot_ns=None):
+    table = Table(programs)
+    writes = Writes(write_programs, table)
+    Core1Writes(writes, table, latency_ns, hot_ns)
+    return run_host(table.block, idle_core1(), accesses, timing=timing, observers=(writes.block,))
+
+
+def reads_of(run) -> list[int | None]:
+    return [r.read_value & 0xFF if r.read_value is not None else None for r in run.results if not r.access.write]
+
+
+@pytest.mark.parametrize("timing", [GAYLE, GAYLE_FAST], ids=["gayle", "gayle-700ns"])
+@pytest.mark.parametrize("latency_ns", [0, 300, 500])
+def test_kickstarts_detection_reads_every_register_right(programs, write_programs, timing, latency_ns):
+    # Cylinder Low as the drive left it, Status, then each value written read
+    # back: the round the drive must pass for Kickstart to send a command.
+    run = run_gayle(programs, write_programs, kickstart_round(0) + kickstart_round(0xA0), timing, latency_ns)
+    assert not run.errors
+    assert reads_of(run) == [0x00, 0x50, 0x12, 0x34, 0x34, 0x50, 0x12, 0x34]
+
+
+def test_a_read_back_follows_a_write_that_lands_during_the_strobe(programs, write_programs):
+    # The table's `hold` re-reads its entry every 6 cycles while DIOR# is low, so
+    # a write core 1 publishes after the read's strobe has started still reaches
+    # the host: core 1's budget, from DIOW# rising to the entry written, is the
+    # access spacing less about 75 ns (`hold`'s pass, the synchroniser, data
+    # setup): 925 ns at Gayle's usual 1 us, 625 ns at 700 ns spacing
+    # (simulated, 21 Nov 2026).
+    budget_ns = GAYLE_FAST.t0 - 75
+    run = run_gayle(programs, write_programs, kickstart_round(0), GAYLE_FAST, latency_ns=budget_ns)
+    assert reads_of(run)[2:] == [0x12, 0x34]
+    stale = run_gayle(programs, write_programs, kickstart_round(0), GAYLE_FAST, latency_ns=budget_ns + 100)
+    assert reads_of(stale)[2:] != [0x12, 0x34]  # too late: the test would see it
+
+
+@pytest.mark.parametrize("timing", [GAYLE, GAYLE_FAST], ids=["gayle", "gayle-700ns"])
+def test_a_late_interrupt_that_stays_catches_the_read_backs(programs, write_programs, timing):
+    # What the A1200 found on 28 Dec 2026: with publish() holding the interrupt
+    # off (1.5 us assumed), a write read straight back gave the old value. The
+    # interrupt is late for the Device write, which nobody reads back, and then
+    # stays for the next (150 ns assumed).
+    accesses = kickstart_round(0) + kickstart_round(0xA0)
+    stale = run_gayle(programs, write_programs, accesses, timing, latency_ns=1500)
+    assert reads_of(stale) != [0x00, 0x50, 0x12, 0x34, 0x34, 0x50, 0x12, 0x34]
+    run = run_gayle(programs, write_programs, accesses, timing, latency_ns=1500, hot_ns=150)
+    assert not run.errors
+    assert reads_of(run) == [0x00, 0x50, 0x12, 0x34, 0x34, 0x50, 0x12, 0x34]
+
+
+def test_the_clock_chips_strobes_are_never_answered(programs, write_programs):
+    # Strobes with no IDE chip select between Kickstart's accesses: nothing is
+    # driven for them, and the round around them still reads right.
+    round_ = kickstart_round(0)
+    accesses = round_[:2] + CLOCK_CHIP + round_[2:5] + CLOCK_CHIP + round_[5:]
+    run = run_gayle(programs, write_programs, accesses)
+    assert not run.errors
+    clock_reads = [r.read_value for r in run.results if not r.access.write and r.access.block == "NONE"]
+    assert clock_reads == [None, None]
+    ide = [r for r in run.results if not r.access.write and r.access.block != "NONE"]
+    assert [r.read_value & 0xFF for r in ide] == [0x00, 0x50, 0x12, 0x34]
+
+
+def test_an_address_that_moves_during_a_write_can_set_off_c_alone(programs, write_programs):
+    # A glitch as a host powers up (the A1200, 28 Dec 2026): C sees the Command
+    # register's address as DIOW# falls, W another one as it rises. C's busy
+    # write fires for a command core 1 never gets, which is why core 1 arms C
+    # again after every RESET# (ide_table::afterReset).
+    table = Table(programs)
+    writes = Writes(write_programs, table)
+    timing = dataclasses.replace(Mode0(), address_lag=60, waits_for_iordy=False)
+    # The clean Command write is taken by both; the next one starts at its address.
+    accesses = [Access(True, "CMD", 7, 0x10, hold_cs=True), Access(True, "CMD", 2, 0x01)]
+    busy_words = []
+    original = writes.block.on_cycle
+
+    def count(block):
+        busy_words.extend(writes.c.rx_fifo)
+        original(block)
+
+    writes.block.on_cycle = count
+    run_host(table.block, idle_core1(), accesses, timing=timing, observers=(writes.block,))
+    commands = [w for w in map(decode_write, writes.ring) if w[:2] == ("CMD", 7)]
+    assert len(commands) == 1 and len(busy_words) == 2

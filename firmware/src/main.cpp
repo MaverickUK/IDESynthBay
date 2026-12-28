@@ -411,7 +411,7 @@ void setup1() {
     // sees no drive for that moment (well under a second with an SD card).
     while (!g_disk_chosen.load(std::memory_order_acquire)) tight_loop_contents();  // a CD-ROM with no disc: 0 sectors
     if (g_table.load())
-        ide_table::begin();  // every read answered from the PIO's registers (docs/register-table.md)
+        ide_table::begin(g_iordy.load());  // every read answered from the PIO's registers (docs/register-table.md)
     else
         ide_bus::begin(g_isa.load(), g_early.load(), g_iordy.load(), !g_no_lane.load());
     busSwitchesOn();
@@ -1095,6 +1095,7 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
             ide_table::stopDataOut();
             dev.hardReset(low);
             if (!low) {
+                ide_table::afterReset();
                 iordy_timer::requestReset();
                 g_reset_releases.fetch_add(1, std::memory_order_relaxed);
             }

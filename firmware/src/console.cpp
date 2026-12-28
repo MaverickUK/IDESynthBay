@@ -644,7 +644,7 @@ void handleConsole() {
                                "m mark, S SD card and settings, G card read speed, C create HDDSYNTH.INI, E set a setting, ! restart, "
                                "I create SD image, K create bench image, "
                                "J serve the bench image or back (restarts), T serve the test disk or back (restarts), "
-                               "L activity link, U link loopback test, V drive gone/back, W write-behind, O observer full/spot checks, "
+                               "L activity link, U link loopback test, V drive gone/back, R register table's last accesses, W write-behind, O observer full/spot checks, "
                                "H seek timing on/off, P then e/l/i/0 bus program (restarts), "
                                "M then a disc and Enter: the CD-ROM's disc (device0 or device1 = cdrom), "
                                "x short test (cable unplugged), Q PSRAM test on/off (rev 0.4), a CD audio test tone on/off, n play the disc's next audio track, N stop it (rev 0.4), "
@@ -699,6 +699,7 @@ void handleConsole() {
                               g_bus_auto.load() ? "" : " (needs bus = auto or console P a)");
                 break;
             case 'U': startLoopback(); break;  // the link's loopback test
+            case 'R': ide_table::printState(Serial); break;  // the register table's last accesses
             case 'V': setAbsent(!g_absent.load(), ""); break;  // the drive gone from the bus, or back
             case 'H':  // seek timing off or on, until a restart (to benchmark)
                 g_seek_on = !g_seek_on;

@@ -175,6 +175,10 @@ constexpr uint32_t DATA_OUT_BSY_US = 10;
 // The register table: BSY for at least this long after every command and every
 // block, either way, for the same reason (table_rules.h).
 constexpr uint32_t TABLE_BSY_US = 10;
+// After a register write in the register table, how long core 1's interrupt
+// waits for the next one (ide_table.cpp, writeArrived). An A1200's Kickstart
+// leaves 6 us between its Device write and the one it reads back.
+constexpr uint32_t TABLE_HOT_US = 10;
 
 // The BB48's LED is the drive's activity light: lit while a command runs, and
 // for at least this long, so a command of a few microseconds still shows.
