@@ -406,6 +406,7 @@ class PioBlock:
         self.irq_flags = 0
         self.on_cycle = None
         self.cycle = 0
+        self.stopped = False  # every state machine disabled (CTRL's SM_ENABLE clear)
 
     # The first state machine's view, for the host model and its core 1.
     @property
@@ -427,6 +428,9 @@ class PioBlock:
     def step(self, pins: int):
         if self.on_cycle:
             self.on_cycle(self)
+        if self.stopped:
+            self.cycle += 1
+            return
         outs, dirs, irq = self.pin_out, self.pindirs, self.irq_flags
         new_outs, new_dirs, sets, clears = outs, dirs, 0, 0
         for sm in self.sms:

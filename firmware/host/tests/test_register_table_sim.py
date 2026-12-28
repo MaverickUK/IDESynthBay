@@ -741,3 +741,127 @@ def test_an_address_that_moves_during_a_write_can_set_off_c_alone(programs, writ
     run_host(table.block, idle_core1(), accesses, timing=timing, observers=(writes.block,))
     commands = [w for w in map(decode_write, writes.ring) if w[:2] == ("CMD", 7)]
     assert len(commands) == 1 and len(busy_words) == 2
+
+
+# ---- Sharing the cable with a real drive (docs/cable-sharing.md) ----------------
+#
+# Ours is device 0 and a real drive device 1. While the host has the real drive
+# selected nothing of ours may drive DD or IORDY: not a register, not the data
+# register (D answers one with junk outside a block), not the busy Status the DMA
+# writes after every Command.
+
+DRIVEN = 0xFFFF | 1 << IORDY_BIT
+
+
+class Sharing:
+    """ide_table.cpp's deviceWritten: `latency_ns` after a Device write arrives
+    the read side is stopped and released, or started again."""
+
+    def __init__(self, writes: Writes, table: Table, latency_ns: float, quiet: bool = True):
+        self.table = table
+        self.latency = int(latency_ns * 1000 / CYCLE_PS)
+        self.quiet = quiet          # False: as before sharing, to show the tests see it
+        self.external = False
+        self.driven_for_other = 0   # cycles of ours driving with the real drive selected
+        self.taken = 0
+        self.due: list[tuple[int, bool]] = []
+        self.writes = writes
+        dma = table.block.on_cycle
+
+        def on_cycle(block):
+            dma(block)
+            while self.taken < len(writes.ring):
+                name, addr, value = decode_write(writes.ring[self.taken])
+                self.taken += 1
+                if name == "CMD" and addr == 6:
+                    self.due.append((block.cycle + self.latency, bool(value & 0x10)))
+            while self.due and self.due[0][0] <= block.cycle:
+                self.select(block, self.due.pop(0)[1])
+            if self.external and block.pindirs & DRIVEN:
+                self.driven_for_other += 1
+
+        table.block.on_cycle = on_cycle
+
+    def select(self, block, external: bool):
+        if external == self.external:
+            return
+        self.external = external
+        if not self.quiet:
+            return
+        if external:
+            block.stopped = True
+            block.pindirs &= ~DRIVEN
+            return
+        for name in ("R0", "R1", "R2"):
+            sm = self.table.r[name]
+            sm.pc, sm._delay = sm.program.offsets["sample"], 0
+        d = self.table.d
+        d.pc, d._delay = d.program.offsets["top"], 0  # DIOR# is high here; ide_table.cpp looks
+        block.stopped = False
+
+
+REAL_DRIVE = [Access(False, "CTL", 6), Access(False, "CMD", 7), Access(True, "CMD", 7, 0xA0),
+              Access(False, "CTL", 6), Access(False, "CMD", 7), Access(False, "CMD", 0), Access(False, "CMD", 0),
+              Access(False, "CMD", 2), Access(False, "CMD", 4), Access(False, "CMD", 5), Access(False, "CMD", 6),
+              Access(False, "CMD", 7)]
+SHARED_ROUND = register_reads() + [Access(True, "CMD", 6, 0xB0)] + REAL_DRIVE + [Access(True, "CMD", 6, 0xA0)]
+SHARED_TIMINGS = [NO_WAIT[0], PIIX, ALL_MODES[3], ALL_MODES[4]]
+SHARED_IDS = ["mode0-no-wait", "piix", "mode3", "mode4"]
+
+
+def run_shared(programs, write_programs, timing, latency_ns, quiet=True):
+    table = Table(programs)
+    writes = Writes(write_programs, table)
+    share = Sharing(writes, table, latency_ns, quiet)
+    # The host gives a Device write 400 ns before it reads (ATA): accesses nobody
+    # answers, strobes with no chip select.
+    pause = [Access(False, "NONE", 0)] * -(-400 // int(timing.t0))
+    accesses = []
+    for a in SHARED_ROUND:
+        accesses.append(a)
+        if a.write and a.addr == 6:
+            accesses += pause
+    # Core 1 publishes after the real drive's command, as it does for every write
+    # (the busy write is in the entries until then).
+    dma = writes.block.on_cycle
+
+    def republish(block):
+        dma(block)
+        if writes.busy_written_at is not None and block.cycle == writes.busy_written_at + 400:  # 2 us
+            table.load(REGISTERS)
+
+    writes.block.on_cycle = republish
+    run = run_host(table.block, idle_core1(), accesses + register_reads(), timing=timing, observers=(writes.block,))
+    return run, share
+
+
+def shared_reads(run):
+    """The IDE reads while ours was selected, and while the real drive was."""
+    reads, external = ([], []), False
+    for r in run.results:
+        if r.access.write and (r.access.block, r.access.addr) == ("CMD", 6):
+            external = bool(r.access.data & 0x10)
+        elif not r.access.write and r.access.block != "NONE":
+            reads[external].append(r)
+    return reads
+
+
+@pytest.mark.parametrize("latency_ns", [150, 350])
+@pytest.mark.parametrize("timing", SHARED_TIMINGS, ids=SHARED_IDS)
+def test_sharing_nothing_is_driven_while_the_real_drive_is_selected(programs, write_programs, timing, latency_ns):
+    run, share = run_shared(programs, write_programs, timing, latency_ns)
+    assert not run.errors
+    ours, theirs = shared_reads(run)
+    assert len(theirs) == sum(not a.write for a in REAL_DRIVE) and len(ours) == 2 * len(REGISTERS)
+    assert all(r.read_value is None and not r.iordy_low_at_tA for r in theirs)
+    assert share.driven_for_other == 0
+    for r in ours:  # ours before, and ours the moment it's selected again
+        assert r.read_value & 0xFF == REGISTERS[(r.access.block, r.access.addr)]
+
+
+def test_sharing_the_table_as_it_was_would_fight_the_real_drive(programs, write_programs):
+    # What `quiet` is for: without it Status, the data register and IORDY are all driven.
+    run, share = run_shared(programs, write_programs, PIIX, 150, quiet=False)
+    _, theirs = shared_reads(run)
+    assert all(r.read_value is not None for r in theirs)
+    assert share.driven_for_other > 0

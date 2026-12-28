@@ -19,6 +19,7 @@
 #include "table_rules.h"
 
 namespace ide_table {
+bool sharing_on = false;
 namespace {
 
 // The address bits as the programs read them (DA2-0, CS0#, CS1#), for Y.
@@ -72,6 +73,26 @@ alignas(1u << WRING_BITS) __attribute__((section(".ram_rings.wring"))) uint32_t 
 uint32_t s_wring_read = 0;
 table_rules::HotStay s_hot;  // how long writeArrived may stay
 
+// Sharing the cable with a real drive (share()). While it's selected the read
+// side is stopped (s_quiet), so nothing of ours drives DD, IORDY or INTRQ; the
+// entries go on being kept, ready for when ours is selected again.
+table_rules::CableSelection s_selection;
+volatile bool s_quiet = false;
+bool s_stopped = false;               // console V: off the bus
+volatile bool s_selected_again = false;  // for syncSelection
+uint32_t s_sel_seen = 0;              // W's ring, as far as deviceWritten has looked
+struct QuickOff {                     // what deviceWritten needs at once
+    const volatile uint32_t* w_fstat;     // W's FIFO,
+    uint32_t w_empty;                     // empty,
+    const volatile uint32_t* write_addr;  // its channel's place in the ring,
+    uint32_t other;                       // the real drive's DEV (CableSelection::selects),
+    volatile uint32_t* ctrl_clear;        // the read side's state machines, stopped
+    uint32_t read_side;
+    uint32_t ours;                        // our DEV, as `other` (or none),
+    volatile uint32_t* ctrl_set;          // and started,
+    volatile uint32_t read_side_on;       // unless console V has it off the bus (0)
+} s_quick_off;
+
 // bus_observer's ring, read from here for Status reads (its own position).
 const uint32_t* s_obs_ring = nullptr;
 uint32_t s_obs_words = 0;
@@ -93,6 +114,23 @@ __attribute__((always_inline)) inline void writeInterrupt(bool on) {
         hw_set_bits(&s_wpio->irq_ctrl[0].inte, source);
     else
         hw_clear_bits(&s_wpio->irq_ctrl[0].inte, source);
+    if (!sharing_on) return;  // deviceWritten's, on the block's other line
+    if (on)
+        hw_set_bits(&s_wpio->irq_ctrl[1].inte, source);
+    else
+        hw_clear_bits(&s_wpio->irq_ctrl[1].inte, source);
+}
+
+// deviceWritten runs over everything else on core 1; writeArrived and the rest
+// have the default priority, which publish() holds off (BASEPRI), not this one.
+constexpr uint8_t SELECTION_PRIORITY = 0x00, WRITE_PRIORITY = PICO_DEFAULT_IRQ_PRIORITY;
+__attribute__((always_inline)) inline uint32_t holdOffWrites() {
+    uint32_t was;
+    __asm volatile("mrs %0, basepri\n msr basepri, %1\n isb" : "=&r"(was) : "r"(uint32_t(WRITE_PRIORITY)) : "memory");
+    return was;
+}
+__attribute__((always_inline)) inline void letWrites(uint32_t was) {
+    __asm volatile("msr basepri, %0" : : "r"(was) : "memory");
 }
 
 uint claimDma() { return uint(dma_claim_unused_channel(true)); }
@@ -110,7 +148,8 @@ void oneShot(uint ch, enum dma_channel_transfer_size size, bool read_inc, uint d
 }
 
 
-void writeArrived();  // core 1's interrupt, below
+void writeArrived();   // core 1's interrupts, below
+void deviceWritten();
 
 }  // namespace
 
@@ -286,17 +325,36 @@ void begin(bool iordy) {
     const uint32_t cycles_per_us = clock_get_hz(clk_sys) / 1000000;
     s_hot.setup(cfg::TABLE_HOT_US * cycles_per_us, cfg::TABLE_HOT_MAX_US * cycles_per_us);
     irq_set_exclusive_handler(uint(PIO_IRQ_NUM(s_wpio, 0)), writeArrived);
+    irq_set_priority(uint(PIO_IRQ_NUM(s_wpio, 0)), WRITE_PRIORITY);  // what publish() holds off
+    if (sharing_on) {
+        s_quick_off = {&s_wpio->fstat, 1u << (PIO_FSTAT_RXEMPTY_LSB + s_w), &dma_hw->ch[s_wring].write_addr,
+                       s_selection.others(), &hw_clear_alias(s_pio)->ctrl,
+                       (1u << s_r0) | (1u << s_r1) | (1u << s_r2) | (1u << s_d), s_selection.mine(),
+                       &hw_set_alias(s_pio)->ctrl, (1u << s_r0) | (1u << s_r1) | (1u << s_r2) | (1u << s_d)};
+        irq_set_exclusive_handler(uint(PIO_IRQ_NUM(s_wpio, 1)), deviceWritten);
+        irq_set_priority(uint(PIO_IRQ_NUM(s_wpio, 1)), SELECTION_PRIORITY);
+    }
     writeInterrupt(true);
     irq_set_enabled(uint(PIO_IRQ_NUM(s_wpio, 0)), true);
+    if (sharing_on) irq_set_enabled(uint(PIO_IRQ_NUM(s_wpio, 1)), true);
 
     // Go: the write side first, so no write is missed once reads are answered.
     pio_sm_set_enabled(s_wpio, s_w, true);
     pio_sm_set_enabled(s_wpio, s_wd, true);
     pio_sm_set_enabled(s_wpio, s_c, true);
     armCommandBusy();
-    pio_sm_set_enabled(s_pio, s_d, true);
-    for (uint sm : {s_r0, s_r1, s_r2}) pio_sm_set_enabled(s_pio, sm, true);
+    // Sharing: quiet from the start if the real drive is device 0, and if the
+    // host has selected it since the write side started.
+    const uint32_t irq = save_and_disable_interrupts();
+    if (!s_quiet) pio_set_sm_mask_enabled(s_pio, (1u << s_r0) | (1u << s_r1) | (1u << s_r2) | (1u << s_d), true);
+    restore_interrupts(irq);
     s_running = true;
+}
+
+void share(uint8_t ours) {
+    sharing_on = true;
+    s_selection.setup(ours);
+    s_quiet = s_selection.external();
 }
 
 bool running() { return s_running; }
@@ -329,6 +387,17 @@ __attribute__((always_inline)) inline void dmaRetrigger(uint ch) { dma_hw->multi
 
 // D back at its start with an empty FIFO: before each data-in block, as the
 // data lane resets ide_data_in (written out: no SDK calls on core 1).
+__attribute__((always_inline)) inline uint32_t readSide() {
+    return (1u << s_r0) | (1u << s_r1) | (1u << s_r2) | (1u << s_d);
+}
+// Starts state machines of the read side, unless the real drive is selected
+// (sharing): deviceWritten can come between a look at s_quiet and the start.
+__attribute__((always_inline)) inline void startReadSide(uint32_t mask) {
+    const uint32_t irq = save_and_disable_interrupts();
+    if (!s_quiet) hw_set_bits(&s_pio->ctrl, mask);
+    restore_interrupts(irq);
+}
+
 __attribute__((always_inline)) inline void dReset() {
     hw_clear_bits(&s_pio->ctrl, 1u << s_d);
     // Empty the FIFO by pulling its words, as D itself would. (Toggling FJOIN_RX,
@@ -343,7 +412,62 @@ __attribute__((always_inline)) inline void dReset() {
     // took the read as new and pulled IORDY low a second time, mid-strobe, and
     // the Innostor bridge's IORDY takes a microsecond to rise again.
     s_pio->sm[s_d].instr = (sio_hw->gpio_in & (1u << cfg::PIN_DIOR_N)) ? s_d_start : s_d_midread;
-    hw_set_bits(&s_pio->ctrl, 1u << s_d);
+    startReadSide(1u << s_d);
+}
+
+// Sharing: the read side off the bus, or back on it, with interrupts held off
+// or from deviceWritten. Off is one store, wherever the state machines are;
+// then DD and IORDY are let go, in case a read was under way, and INTRQ, and
+// they're put at their starts, so that one store brings them back too.
+__attribute__((always_inline)) inline void showSelection() {
+    const bool quiet = s_selection.external();
+    if (quiet == s_quiet) return;
+    PIO pio = s_pio;
+    const uint d = s_d;
+    if (quiet) {
+        hw_clear_bits(&pio->ctrl, readSide());
+        pio->sm[d].instr = MOV_PINDIRS_NULL;
+        s_wpio->sm[s_c].instr = SET_PINDIRS_0;
+        pio->sm[d].instr = SIDE_IORDY_RELEASE;
+        s_quiet = true;
+        hw_set_bits(&pio->ctrl, readSide() << PIO_CTRL_SM_RESTART_LSB);
+        pio->sm[s_r0].instr = s_reg_start;
+        pio->sm[s_r1].instr = s_reg_start;
+        pio->sm[s_r2].instr = s_reg_start;
+        pio->sm[d].instr = s_d_start;
+        return;
+    }
+    s_quiet = false;
+    s_selected_again = true;
+    if (!s_stopped) hw_set_bits(&pio->ctrl, readSide());  // else console V's restart() does it
+}
+
+// Sharing: core 1's first interrupt at each write, over everything else it does
+// (publish() included), so the table is off the bus before the host's first read
+// of the real drive. ATA has the host wait 400 ns for that after a Device write.
+//
+// The usual case first, with everything it needs worked out by begin(): the
+// newest write selects the real drive, and one store takes the table off the
+// bus; or ours, and one puts it back. The rest (every write since last time,
+// and INTRQ) follows.
+CORE1_RAM_TABLE __attribute__((noinline)) void deviceWrittenRest(uint32_t write_addr) {
+    const uint32_t written = (write_addr - uint32_t(uintptr_t(s_wring_buf))) / 4;
+    uint32_t i = s_sel_seen;
+    for (; i != written; i = (i + 1) % WRING_WORDS) s_selection.wrote(s_wring_buf[i]);
+    s_sel_seen = i;
+    showSelection();
+}
+CORE1_RAM_TABLE void deviceWritten() {
+    const QuickOff& q = s_quick_off;
+    for (unsigned n = 0; n < 50 && !(*q.w_fstat & q.w_empty); ++n) {  // W's channel takes the word
+    }
+    const uint32_t write_addr = *q.write_addr;
+    [[maybe_unused]] const uint32_t settle = *q.write_addr;  // as in writeArrived: a few cycles for the word to land
+    constexpr uint32_t WRAP = WRING_WORDS * 4 - 1;           // the ring is aligned to its size
+    const uint32_t newest = *reinterpret_cast<const volatile uint32_t*>((write_addr & ~WRAP) | ((write_addr - 4) & WRAP));
+    if (table_rules::CableSelection::selects(newest, q.other)) *q.ctrl_clear = q.read_side;
+    else if (table_rules::CableSelection::selects(newest, q.ours)) *q.ctrl_set = q.read_side_on;
+    deviceWrittenRest(write_addr);
 }
 
 // Whether a busy write the DMA made isn't accounted for yet: C1 fired for a
@@ -424,7 +548,7 @@ CORE1_RAM_TABLE void publish(const Image& device) {
     // The device doesn't have the writes still in the ring: they go over its
     // registers here, or this would undo writeArrived's work until the next
     // publish. One that arrives from here on interrupts once we're done.
-    const uint32_t irq = save_and_disable_interrupts();
+    const uint32_t was = holdOffWrites();  // not deviceWritten: it never touches the entries
     Image image = device;
     if (!(device.status & 0x80) && !busyOwed()) {
         uint32_t* const regs[7] = {nullptr, nullptr, &image.sector_count, &image.lba_low, &image.lba_mid, &image.lba_high,
@@ -448,7 +572,24 @@ CORE1_RAM_TABLE void publish(const Image& device) {
         status = BUSY;
     }
     s_shown_busy = status & 0x80;
+    letWrites(was);
+}
+
+CORE1_RAM_TABLE bool syncSelection(bool external) {
+    // Nearly always nothing to do: found without holding deviceWritten off
+    if (external == s_quiet && !s_selected_again) return false;
+    const uint32_t irq = save_and_disable_interrupts();
+    // Only when the device has had every write: before that deviceWritten knows more.
+    const uint32_t written = (dma_hw->ch[s_wring].write_addr - uint32_t(uintptr_t(s_wring_buf))) / 4;
+    if (written == s_wring_read) {
+        s_sel_seen = written;  // it doesn't look at a data-out block's words (writeInterrupt)
+        s_selection.set(external);
+        showSelection();
+    }
+    const bool again = s_selected_again;
+    s_selected_again = false;
     restore_interrupts(irq);
+    return again;
 }
 
 CORE1_RAM_TABLE bool popWrite(uint32_t& sample) {
@@ -501,6 +642,8 @@ CORE1_RAM_TABLE bool statusReadSince(uint32_t since) {
 // Console V: the drive off the bus, as if unplugged. R0-R2 and D stopped and
 // DD, IORDY and INTRQ released; restart() brings them back at their starts.
 CORE1_RAM_TABLE void stop() {
+    s_stopped = true;
+    s_quick_off.read_side_on = 0;
     hw_clear_bits(&s_pio->ctrl, (1u << s_r0) | (1u << s_r1) | (1u << s_r2) | (1u << s_d));
     s_pio->sm[s_d].instr = MOV_PINDIRS_NULL;   // DD released (D's OUT mapping is DD0-15)
     s_pio->sm[s_d].instr = SIDE_IORDY_RELEASE;  // IORDY released (D's side-set)
@@ -519,10 +662,12 @@ CORE1_RAM_TABLE void restart() {
     s_wring_read = (dma_hw->ch[s_wring].write_addr - uint32_t(uintptr_t(s_wring_buf))) / 4;
     while ((s_wpio->flevel >> (s_wd * 8 + 4)) & 0xF) (void)s_wpio->rxf[s_wd];
     while ((s_wpio->flevel >> (s_c * 8 + 4)) & 0xF) (void)s_wpio->rxf[s_c];
+    s_stopped = false;
+    s_quick_off.read_side_on = mask;
     // C's busy write fired for a dropped command: armed again, or Status would
     // stay BSY for a command nobody will take (busyOwed).
     if (!dmaBusy(s_c1)) armCommandBusy();
-    hw_set_bits(&s_pio->ctrl, mask);
+    startReadSide(mask);
 }
 
 // RESET# released: nothing written before it counts. A host powering up can put
@@ -551,7 +696,9 @@ uint32_t intrqRises() { return s_intrq_rises; }
 CORE1_RAM_TABLE void setIntrq(bool asserted, bool driven) {
     if (asserted && driven) s_intrq_rises = s_intrq_rises + 1;
     s_wpio->sm[s_c].instr = asserted ? SET_PINS_1 : SET_PINS_0;
-    s_wpio->sm[s_c].instr = driven ? SET_PINDIRS_1 : SET_PINDIRS_0;
+    const uint32_t irq = save_and_disable_interrupts();  // sharing: never over deviceWritten's release
+    s_wpio->sm[s_c].instr = driven && !s_quiet ? SET_PINDIRS_1 : SET_PINDIRS_0;
+    restore_interrupts(irq);
 }
 
 CORE1_RAM_TABLE void startDataIn(const uint16_t* words, uint16_t count) {

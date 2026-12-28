@@ -63,6 +63,8 @@ The only test that needs the ICL 386, and the reason rev 0.4 wires IOCS16#.
 
 ## 4. Sharing the cable with a real drive (DASP#, PDIAG#, CSEL)
 
+**Tried on the Packard Bell on 28 Dec (0.37.0-dev.24) and set aside with a fault open:** [where this stopped](cable-sharing.md#where-this-stopped-28-dec-2026).
+
 Why it matters: the likely set-up in a real PC is the PC's own hard disk as device 0 and our CD-ROM as device 1. Today the drive answers for both devices, so a real drive on the same cable would fight it for the bus. The hardest piece, because it changes what core 1 and the bus programs do.
 
 What ATA asks of two devices on one cable:

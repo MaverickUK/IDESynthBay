@@ -185,6 +185,11 @@ public:
     }
     __attribute__((always_inline)) bool externalSelected() const { return external_ && absent_selected_; }
     uint8_t self() const { return self_; }
+    // Sharing with the register table: what ours answers in `reg` whichever is
+    // selected, so the table is ready when the host selects ours.
+    __attribute__((always_inline)) uint16_t peekOurs(Reg reg) const {
+        return reg == Reg::StatusCommand ? status_ : peek(reg);
+    }
 
     // ---- Bus side -----------------------------------------------------------
 

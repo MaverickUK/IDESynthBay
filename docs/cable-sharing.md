@@ -1,6 +1,6 @@
 # Sharing the cable with a real drive: a design
 
-**Status: steps 1-3 built, 13-14 Dec 2026 (0.37.0-dev.5 and dev.6, branch `cable-sharing`), host-tested and tried on the rig without a second drive; not yet on a cable with a real drive.** See *Built so far* at the end. Plan item 4 in [rev04-plan.md](rev04-plan.md). It needs PCB rev 0.4, which wires DASP# (GPIO 32), PDIAG# (GPIO 33) and CSEL (GPIO 42).
+**Status: steps 1-3 built, 13-14 Dec 2026 (0.37.0-dev.5 and dev.6, branch `cable-sharing`), host-tested and tried on the rig without a second drive; the register table can share too since dev.24 (28 Dec). On the Packard Bell with its own CD-ROM drive as device 1, both drives work, but single bits of our data are sometimes read wrong: unsolved, and set aside on 28 Dec. Start at [Where this stopped](#where-this-stopped-28-dec-2026).** See *Built so far* at the end. Plan item 4 in [rev04-plan.md](rev04-plan.md). It needs PCB rev 0.4, which wires DASP# (GPIO 32), PDIAG# (GPIO 33) and CSEL (GPIO 42).
 
 ## Why
 
@@ -45,7 +45,7 @@ The plan guessed that early answers and the data lane might not be able to share
 
 - **`ide_bus` and early answers:** core 1 supplies every register read's answer, mask and all. With the other device selected, it answers with no lines driven. Early answers ask for the answer at the chip select, but DEV was written by an earlier access, so core 1 already knows.
 - **The data lane** answers data reads without core 1. `ide_bus_data` raises PIO IRQ 4 and `ide_data_in` drives the next word only if it has one in its FIFO. It has words only during our own data-in block, which can only run while our device is selected. A data read for the other device then leaves IRQ 4 set with nothing waiting to drive. Core 1 restarts `ide_data_in` and clears IRQ 4 before each of our blocks, so a stale IRQ 4 can't put a word out at the wrong time. Register reads go to core 1, as in `ide_bus`. **The simulation found a fault here (fixed in dev.6):** once the host has read our block, `ide_data_in` has already taken the spare word the DMA channel adds and waits for the next data read with it. That read would be the real drive's, so both would drive DD for its first word. Core 1 now restarts `ide_data_in` when the real drive is selected (`syncSharing`); `test_data_lane_sim.py`'s `test_sharing_*` hold it.
-- **The register table** answers from entries core 1 keeps, each with its own mask. Core 1 would have to rewrite all of them within 400 ns of a Device write. Its state machine D also paces the data register from a DMA-fed FIFO, and what it does on a data read with nothing queued isn't yet clear. **Leave it out:** sharing turns the table off, as a CD-ROM already does.
+- **The register table** answers from entries core 1 keeps, each with its own mask. Core 1 would have to rewrite all of them within 400 ns of a Device write. Its state machine D also paces the data register from a DMA-fed FIFO, and what it does on a data read with nothing queued isn't yet clear. ~~**Leave it out:** sharing turns the table off, as a CD-ROM already does.~~ Since dev.24 it's stopped instead ([below](#the-register-table-dev24)).
 - **`ide_dma`** only runs during our own DMA commands.
 
 So sharing works on `ide_bus`, early answers and the data lane, and `bus = auto` can keep switching between them. Its advisor watches the other drive's accesses as well as ours, which is what it needs: they're the same host.
@@ -193,7 +193,7 @@ Steps 1-3 of the order above, tested on the host only. Nothing has been on a cab
   - `softResets()` counts SRST releases and diagnostics for the handshake.
 - **Core 1:** no check per read. With `ide_bus::setSharing(true)` (core 0 sets it before core 1 starts), core 1 rewrites its table of answer masks (`s_drive_for`) to all zeros while the real drive is selected, and back when ours is. It does this in `syncSharing()`, after a write, a command run or a reset, and only when sharing is on.
   - This covers `ide_bus`, early answers and the lane's register reads.
-  - The register table is turned off with sharing, and the bus observer isn't started.
+  - The bus observer isn't started. (The register table was turned off with sharing until dev.24.)
   - There's no IORDY fast path yet: the real drive's register accesses, and its data reads on `ide_bus` and early answers, wait for core 1's normal answer (step 2's "fast path" is still open). On the data lane its data reads aren't held.
   - **The lane (dev.6):** core 1 restarts `ide_data_in` when the real drive is selected, so the spare word it holds after our block can't go out on the real drive's first data read (above, *The bus programs*).
   - With sharing off, reads are as fast as before (6.51-6.53 MB/s against 6.44-6.45, [speed-log.md](speed-log.md)), once every `CORE1_RAM` function was aligned to 32 bytes. Without that, the new code moved the bus loop and DMA reads lost 2.5%.
@@ -205,3 +205,69 @@ Steps 1-3 of the order above, tested on the host only. Nothing has been on a cab
   - At power-on the drive starts the handshake once core 0 has chosen its disk. If the PC released RESET# earlier than that, device 0 may already have looked for DASP# and found none. `S`'s sharing line gives `handshake_ms`, when that was, in ms from power-on (dev.6). On rev 0.4 (14 Dec): 98 ms after a restart with the test disk, 108 ms with an image from the card, both warm restarts; a cold power-on, with the card starting from off, is still to be measured, but has some 300 ms in hand.
 - **On the board, without a second drive** (dev.6, 14 Dec): with `device0 = external`, `p` showed DASP# and PDIAG# asserted after start-up and both released about 30 s later, with no command from the host. With sharing off, speeds, slices 3-4 and a 20-minute soak were as dev.5's.
 - **Not done:** device 0 behind a real device 1 (BSY held while sampling DASP#/PDIAG#), keeping `iordy_timer`/`iordy_check`/`bus_timing`'s figures to our own accesses, the IORDY fast path, and the rig with a real drive.
+
+## The register table (dev.24)
+
+The Packard Bell (a Pentium 200 with a PIIX) needs the table: it doesn't always wait for IORDY, and on early answers every start with Windows 95's own disk driver ended in corrupt files ([no-iordy.md](no-iordy.md)). So the table has to go quiet for the real drive, within the 400 ns ATA has the host wait after a Device write.
+
+- **What drives the bus in table mode:** R0-R2 (the registers), D (IORDY at every register read, and DD at every data read, with junk outside a block), INTRQ (C's pin), and the busy Status the DMA writes after every Command, whoever it's for.
+- **Going quiet:** `deviceWritten`, an interrupt of core 1's at every write, above all others. If the newest write selects the real drive, one store stops R0-R2 and D; then DD, IORDY and INTRQ are released. `publish` used to hold every interrupt off for over a microsecond: now only `writeArrived` (BASEPRI), as `deviceWritten` never touches the entries.
+- **Coming back:** the entries are kept up to date all the while with our own drive's registers (`peekOurs`), and the state machines wait at their starts, so one store brings them back. Core 1's loop then drives INTRQ again.
+- **What selects a device** (`table_rules::CableSelection`): Device's DEV bit, and device 0 after EXECUTE DEVICE DIAGNOSTIC or SRST. RESET# comes from core 1's loop (`syncSelection`), which has the last word once it has taken every write.
+- **Time:** about 25 instructions to the store, some 270 ns with the interrupt's entry. Counted from the code, not measured.
+
+**Not done:** as device 0 the drive still doesn't hold BSY after a reset while it looks for device 1 (DASP#, PDIAG#). A BIOS that asks device 1 as soon as device 0 is ready could find the real drive still busy.
+
+## Where this stopped (28 Dec 2026)
+
+For whoever picks this up: what was seen on the Packard Bell, what it does and doesn't show, and the next test.
+
+**Don't start Windows with the two drives sharing the cable until the wrong bits below are explained.** Windows reads its own files the same way, and writes some of them back.
+
+### The set-up
+- The Packard Bell (Pentium 200, PIIX), PCB rev 0.4 (USB serial `43E893E2F823202C`) on 0.37.0-dev.24, branch `cable-sharing-table`.
+- One ribbon: ours as device 0, the PC's own CD-ROM drive jumpered as slave. **Which connector each was on wasn't noted.**
+- `device0 = P200NEW.IMG`, `device1 = external`, `register_table = on`, `iordy = on`, `isa = off`, `dma = off`.
+- MS-DOS from the Windows 95 disk (F8, *Command prompt only*), with `OAKCDROM.SYS` and MSCDEX.
+
+### What works
+- The BIOS lists both drives. FreeDOS starts from `DOSBENCH.IMG` and HDDBENCH finishes: 3,018 commands, none failed.
+- `DIR` of the disc, and a 61 MB file copied from it to C:.
+- The whole MS-DOS session: 1,089,233 commands, none failed but the DEVICE RESET a hard disk refuses, one reset (power-on), no card dropouts.
+
+### What doesn't: single wrong bits
+`FC /B` on the 61 MB file, each run reading both files whole:
+
+| Compared (first, second) | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| the disc, C:'s copy | `01CF4A66: 82 80` | none | `01CF4A66: 82 80`, `033233CA: 42 02` |
+| C:'s copy, a second copy on C: | `033233CA: 02 42` | `033233CA: 02 42` | `01CF4A66: 82 80` |
+
+**What this shows:**
+- **The reads go wrong, not the stored files:** the same comparison gives different answers.
+- **Our reads do:** the last three runs didn't read the disc at all.
+- **The same two bytes each time,** in two copies at different places on the disk, so it isn't a spot on the card. The data around them seems to matter.
+- **One bit is lost, 1 read as 0,** if the disc's values (82h and 42h, the same in every run) are right: DD1 in one, DD6 in the other. Both are in the middle of a sector (bytes 102 and 458, words 51 and 229), not at a block's edge, where a late hand-over between the drives would show.
+- **It's rare:** 6 wrong bits in nine readings of the file, over a million sectors.
+
+**What it doesn't show:**
+- **Whether sharing causes it.** The same reads haven't been compared with the CD-ROM off the cable. Dev.23 on this PC had 0 bad in 13,021 and 20,226 sectors checked on the cable, too few to have found something this rare.
+- **Whether the bit was wrong on the cable.** The observer's sector checks are off while sharing.
+- Whether dev.24 differs from dev.23 here.
+
+### A lead, not tested
+Early answers drive DD0-15 at 8 mA, because on this same PC a line sometimes hadn't settled in time at 4 mA (0.23.13; there a 0 was read as 1). `ide_table.cpp` sets no drive strength, so the register table runs at the default, 4 mA, and the second drive adds load. Against it: stronger drive made the USB adapter's DMA noisier (0.17.1; [pcb-rev04.md](pcb-rev04.md) prefers damping, and the series resistors are still 0 ohms).
+
+### Next, in this order
+1. **The same comparison with the CD-ROM off the cable.** PC off, unplug the ribbon from the CD-ROM only, start in *Command prompt only*, then `FOR %A IN (1 2 3) DO FC /B C:\CDTEST\<file> C:\CDTEST\<second copy>`. No settings change, so only the cable differs. Both copies should still be in `C:\CDTEST`. Note which connector the board is on.
+   - **Clean:** the second drive tips it over. Try the board on the ribbon's end connector, then DD's drive strength.
+   - **Still wrong:** sharing isn't the cause, and this PC's normal use is affected too. Repeat on dev.23 with `device1 = none`.
+2. **Look at the bytes around both places,** from the image on the card in the Mac: what the words before and after have in common.
+3. **Let the observer check our sectors while only ours is being read,** to tell a bit wrong on the cable from one the PC read wrong.
+4. Only when `FC` is clean over several runs: Windows, then the disc under Windows.
+5. The owed checks through the USB adapter (speed with sharing off, then the recorded layout).
+
+### Left as they are
+- **The board and card are still set for sharing** with the Windows disk (above). To use the PC normally: CD-ROM off the ribbon, then `device1 = cdrom`, and dev.23.
+- **Backup:** `P200NEW-20261228.IMG` in the Mac's `~/IDESynthBay-backups`, from before the first shared start with the Windows disk. SHA-256 `ec600511d0e7f34afeef6f9db71de7465c6d4cc3df5616565708fa1138441fe6`; its file system checked clean. The image on the card has only been used from MS-DOS since.
+- **Logs** in `firmware/host/runs/` (not in git): `retro-20261228-p200-rev04-dev24-share-dosbench.log` and `...-share-dos-cdrom.log`.

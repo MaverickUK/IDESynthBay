@@ -350,7 +350,8 @@ bool offerDmaToLearnedHost() {
 static void startDiagnostics() {
     if (g_pio_plan.iordy_timer) iordy_timer::begin(cfg::IORDY_REPORT_NS);
     // Not while sharing the cable: the real drive's sectors and IDENTIFY are its own.
-    if (g_pio_plan.bus_observer && g_external_unit == EXTERNAL_NONE) {
+    // The register table needs its ring for Status reads: then it runs, checking nothing.
+    if (g_pio_plan.bus_observer && (g_external_unit == EXTERNAL_NONE || g_table.load())) {
         const IdentifyInfo device1 = device1Identity();
         const bool cdrom1 = g_device1_cdrom;  // a CD-ROM, disc or none
         bus_observer::begin(g_disk_sectors.load(std::memory_order_relaxed), driveIdentity(),
@@ -410,6 +411,8 @@ void setup1() {
     // Until core 0 has chosen the disk the bus pins stay inputs, so the host
     // sees no drive for that moment (well under a second with an SD card).
     while (!g_disk_chosen.load(std::memory_order_acquire)) tight_loop_contents();  // a CD-ROM with no disc: 0 sectors
+    if (g_table.load() && g_external_unit != EXTERNAL_NONE)
+        ide_table::share(g_device1_cdrom ? 1 : g_device0_cdrom ? 0 : g_share_self);
     if (g_table.load())
         ide_table::begin(g_iordy.load());  // every read answered from the PIO's registers (docs/register-table.md)
     else
@@ -936,15 +939,13 @@ CORE1_FOR(hdcd::Device, CORE1_RAM_CD)
 template <class Dev>
 __attribute__((always_inline)) static inline ide_table::Image tableImage(Dev& dev) {
     constexpr uint32_t DRIVE = ide_table::DRIVE;
-    ide_table::Image m;
-    m.error = DRIVE | dev.peek(ata::Reg::ErrorFeatures);
-    m.sector_count = DRIVE | dev.peek(ata::Reg::SectorCount);
-    m.lba_low = DRIVE | dev.peek(ata::Reg::LbaLow);
-    m.lba_mid = DRIVE | dev.peek(ata::Reg::LbaMid);
-    m.lba_high = DRIVE | dev.peek(ata::Reg::LbaHigh);
-    m.device = DRIVE | dev.peek(ata::Reg::Device);
-    m.status = DRIVE | dev.peek(ata::Reg::StatusCommand);
-    return m;
+    // Beside a real drive (sharing): ours, whichever is selected.
+    const bool ours = ide_table::sharing_on;
+    auto entry = [&dev, ours](ata::Reg reg) __attribute__((always_inline)) {
+        return DRIVE | (ours ? dev.peekOurs(reg) : dev.peek(reg));
+    };
+    return {entry(ata::Reg::ErrorFeatures), entry(ata::Reg::SectorCount), entry(ata::Reg::LbaLow), entry(ata::Reg::LbaMid),
+            entry(ata::Reg::LbaHigh),       entry(ata::Reg::Device),      entry(ata::Reg::StatusCommand)};
 }
 
 // INTRQ with the register table: core 1 sets it, only when the device's interrupt
@@ -1028,7 +1029,9 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
             // With a CD-ROM: a write that follows a block's last word finds the block
             // finished first. The host may select the other drive straight after it, and
             // the block then belonged to a drive no longer selected: never finished.
+            // The same beside a real drive (sharing).
             if constexpr (std::is_same_v<Dev, hdcd::Device>) dirty |= tableFinishBlocks(dev);
+            else if (ide_table::sharing_on) dirty |= tableFinishBlocks(dev);
             bus::Block block = bus::block(sample);
             ata::Reg reg = ata::regFor(block == bus::Block::Command, block == bus::Block::Control, bus::address(sample));
             if (reg == ata::Reg::Data || reg == ata::Reg::None) continue;  // WD has the data words
@@ -1103,6 +1106,14 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
             dirty = true;
         }
 
+        // Sharing: INTRQ driven again once the host has selected ours, and Status
+        // reads from before that were the real drive's.
+        if (ide_table::sharing_on && ide_table::syncSelection(dev.externalSelected())) {
+            g_table_intrq = -1;
+            irq_raised_at = ide_table::observerPosition();
+            dirty = true;
+        }
+
         // Data blocks, after everything that can start one (a command, a fetch, a
         // timer) and before publishing: the host must not see DRQ before its block
         // is on its way (0.32.3-dev: a sector's first five reads came before it).
@@ -1169,24 +1180,13 @@ __attribute__((always_inline)) static inline void runTableT(Dev& dev) {
         }
     }
 }
-CORE1_RAM_TABLE __attribute__((noinline)) static void runTable(ata::Device& dev) { runTableT(dev); }
 // The CD-ROM's audio (cd_audio.h), on a board that can play it: once, before
 // the loop, in flash (one of check_core1_ram.py's one-offs).
 __attribute__((noinline)) static void attachAudio(hdcd::Device& dev) {
     dev.setAudio(audio_out::link(), g_disc_tracks.load(std::memory_order_relaxed));
 }
-CORE1_RAM_TABLE __attribute__((noinline)) static void runTable(hdcd::Device& dev) {
-    attachAudio(dev);
-    runTableT(dev);
-}
-
-// The device, constructed by loop1 in storage both kinds share, so RAM holds
-// only the one that runs.
-alignas(hdcd::Device) static unsigned char g_device_mem[sizeof(hdcd::Device)];
-static_assert(sizeof(hdcd::Device) >= sizeof(ata::Device) && alignof(hdcd::Device) >= alignof(ata::Device));
-
 // Sharing the cable with a real drive (docs/cable-sharing.md): core 0 has
-// left the register table off, set ide_bus's sharing and chosen which unit is
+// set ide_bus's sharing (or the register table's) and chosen which unit is
 // ours. Once, before the loop: in flash (one of check_core1_ram.py's one-offs),
 // so loop1 and the code after it stay where they were.
 __attribute__((noinline)) static void shareCable(ata::Device& dev) {
@@ -1198,6 +1198,20 @@ __attribute__((noinline)) static void shareCable(hdcd::Device& dev) {
     if (g_external_unit != EXTERNAL_NONE) dev.setExternal();
     g_soft_resets.store(&dev.softResets(), std::memory_order_release);
 }
+
+CORE1_RAM_TABLE __attribute__((noinline)) static void runTable(ata::Device& dev) {
+    shareCable(dev);
+    runTableT(dev);
+}
+CORE1_RAM_TABLE __attribute__((noinline)) static void runTable(hdcd::Device& dev) {
+    shareCable(dev);
+    runTableT(dev);
+}
+
+// The device, constructed by loop1 in storage both kinds share, so RAM holds
+// only the one that runs.
+alignas(hdcd::Device) static unsigned char g_device_mem[sizeof(hdcd::Device)];
+static_assert(sizeof(hdcd::Device) >= sizeof(ata::Device) && alignof(hdcd::Device) >= alignof(ata::Device));
 
 // Picks core 1's loop once, by HDDSYNTH.INI: the hard disk alone (with a second
 // disk or folder as device 1, or none) runs ata::Device's, the code bb48_drive
@@ -1212,7 +1226,7 @@ CORE1_RAM void loop1() {
         runTable(*new (g_device_mem) ata::Device(device0, device1.total_sectors ? &device1 : nullptr));
     if (cdrom0 || cdrom1) {  // a CD-ROM alone as device 0 (core 0 leaves device 1 out), or as device 1
         auto& dev = *new (g_device_mem) hdcd::Device(device0, nullptr, cdrom0 ? &device0 : &device1, cdrom0 ? 0 : 1);
-        if (g_table.load()) runTable(dev);  // never with a shared cable (disks.cpp)
+        if (g_table.load()) runTable(dev);
         shareCable(dev);
         for (bool first = true;; first = false) runDrive(dev, first);
     }
@@ -1614,7 +1628,9 @@ __attribute__((noinline)) static void housekeeping(uint32_t now_us) {
     printNoChipSelect();
     printAutoBus();
     serveFetches();
-    if (g_identify_check_until_ms && int32_t(g_identify_check_until_ms - millis()) <= 0) g_identify_check_until_ms = 0;
+    if (g_identify_check_until_ms &&
+        (g_external_unit != EXTERNAL_NONE || int32_t(g_identify_check_until_ms - millis()) <= 0))
+        g_identify_check_until_ms = 0;  // sharing: the real drive's IDENTIFY is its own
     serviceHandshake();
     updateLed();
     serviceLoopback();

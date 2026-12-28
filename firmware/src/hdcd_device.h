@@ -70,6 +70,12 @@ public:
         return external_ && (device_reg_ & ata::DEV_DEV) == external_dev_;
     }
 
+    // Sharing with the register table: what our drive answers in `reg`, whichever
+    // is selected, so the table is ready when the host selects ours.
+    __attribute__((always_inline)) uint16_t peekOurs(Reg reg) const {
+        return reg == Reg::StatusCommand ? cd_.status() : cd_.peek(reg);
+    }
+
     // ---- Bus side (as ata::Device) ------------------------------------------
 
     // The CD-ROM is selected: it answers. Always inlined, as every access asks

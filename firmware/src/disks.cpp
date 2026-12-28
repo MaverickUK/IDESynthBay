@@ -549,10 +549,10 @@ void chooseDisk() {
     // Sharing: `T` or `J` serve their disk as device 1 beside a real device 0.
     if (g_sharing.self == drive_config::Sharing::SILENT && g_disk != &g_no_disc && !g_device1_cdrom)
         g_sharing.self = 1;
-    // Sharing: the register table can't stop answering for the other device
-    // in time (docs/cable-sharing.md), so ide_bus, early answers or the lane.
+    // Sharing works on every bus program: the register table goes quiet by interrupt (ide_table.cpp's
+    // deviceWritten, docs/cable-sharing.md), the others through ide_bus.
     if (g_sharing.external != drive_config::Sharing::OFF) {
-        g_table.store(false);
+        bus_observer::setImageChecks(false);  // the real drive's sectors would be taken for ours
         g_external_unit = g_sharing.external;
         g_share_self = g_sharing.self;
         ide_bus::setSharing(true);  // read by core 1 after g_disk_chosen

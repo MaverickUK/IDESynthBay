@@ -4,6 +4,23 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.24] - 2026-12-28 (branch `cable-sharing-table`)
+
+### Added
+- **Sharing the cable with a real drive works with the register table** ([cable-sharing.md](cable-sharing.md#the-register-table-dev24)), for hosts that don't wait for IORDY, as the Packard Bell. Until now `external` turned the table off. A Device write that selects the real drive now stops the table's read side from an interrupt that nothing on core 1 holds off for long, so nothing of ours drives DD, IORDY or INTRQ; the table's entries are kept meanwhile, ready for when ours is selected again.
+- With `external` and the table, the bus observer runs for its Status reads only and checks no sectors: the real drive's would be taken for ours.
+
+### Tested
+- Native tests: 134,773 checks, 0 failures. Simulation: 627 passed, 9 of them sharing the table with a real drive, in four host timings; one shows the table as it was driving DD over the real drive.
+- **On the Packard Bell, sharing the cable with its own CD-ROM drive** (jumpered as slave; ours device 0, `DOSBENCH.IMG`): the BIOS lists both, FreeDOS starts, and HDDBENCH finishes. 3,018 commands, none failed, one reset, no card dropouts. Then MS-DOS from the Windows 95 disk: the disc's files list and copy (but see *Known issues*).
+- **Counted, not measured:** about 270 ns from the end of a Device write to the table off the bus (ATA has the host wait 400).
+
+### Known issues
+- **Single bits of our data are sometimes read wrong** on the Packard Bell with the CD-ROM drive on the same cable: 6 in nine readings of a 61 MB file, always at the same two bytes. Not yet known whether sharing causes it. Set aside on 28 Dec; the results and the next test are in [cable-sharing.md](cable-sharing.md#where-this-stopped-28-dec-2026).
+
+### Owed
+- A speed run with sharing off (`.bss` moved, core 1's hard disk code didn't), then the layout recorded.
+
 ## [0.37.0-dev.23] - 2026-12-28 (branch `amiga-1200`)
 
 ### Fixed

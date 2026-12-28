@@ -367,6 +367,7 @@ TEST(test_sharing_as_device_0_leaves_device_1_alone) {
     CHECK(!d.intrqDriven());
     d.write(Reg::StatusCommand, CMD_IDENTIFY_DEVICE);  // the real drive's command
     CHECK_EQ(h.altStatus(), 0);  // not BSY: nothing of ours ran
+    CHECK_EQ(d.peekOurs(Reg::StatusCommand), ST_DRDY | ST_DSC);  // kept in the register table for our turn
     Fetch f;
     CHECK(!d.pendingFetch(f));
     h.select(0);

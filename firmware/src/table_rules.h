@@ -91,4 +91,50 @@ private:
     uint32_t began_ = 0, last_ = 0;
 };
 
+// ---- Sharing the cable with a real drive -------------------------------------------
+//
+// Which device the host has selected, from its writes as they arrive, so the
+// table can go quiet before the real drive's first read (docs/cable-sharing.md).
+// As the device model has it: Device's DEV bit, and device 0 after EXECUTE
+// DEVICE DIAGNOSTIC or SRST released.
+class CableSelection {
+public:
+    static constexpr uint8_t NONE = 2;  // `ours`: nothing of ours answers
+    void setup(uint8_t ours) {
+        ours_ = ours;
+        srst_ = false;
+        external_ = ours != 0;  // device 0 is selected at power-on
+    }
+    __attribute__((always_inline)) void wrote(uint32_t sample) {
+        const unsigned address = (sample >> 16) & 0x1F;  // DA2-0, CS0#, CS1#
+        if (address == 22) {
+            select((sample >> 4) & 1);
+        } else if (address == 23) {
+            if ((sample & 0xFF) == 0x90) select(0);
+        } else if (address == 14) {
+            const bool srst = sample & 4;
+            if (srst_ && !srst) select(0);
+            srst_ = srst;
+        }
+    }
+    // At once, for the interrupt's first step: whether `sample` is a Device write
+    // that selects the real drive. `other` is others(): the bits a Device write
+    // to it has, address and DEV (with nothing of ours, device 0's; device 1's
+    // needn't be quick then, as the table never answers).
+    static constexpr uint32_t DEVICE_BITS = 0x1Fu << 16 | 0x10;
+    uint32_t others() const { return 22u << 16 | (ours_ == 0 ? 0x10u : 0u); }
+    uint32_t mine() const { return ours_ == NONE ? ~0u : 22u << 16 | (ours_ == 0 ? 0u : 0x10u); }  // ~0: never matches
+    __attribute__((always_inline)) static bool selects(uint32_t sample, uint32_t other) {
+        return (sample & DEVICE_BITS) == other;
+    }
+    __attribute__((always_inline)) void set(bool external) { external_ = external; }
+    __attribute__((always_inline)) bool external() const { return external_; }  // the real drive is selected
+
+private:
+    __attribute__((always_inline)) void select(uint8_t device) { external_ = device != ours_; }
+    uint8_t ours_ = 0;
+    bool srst_ = false;
+    bool external_ = false;
+};
+
 }  // namespace table_rules

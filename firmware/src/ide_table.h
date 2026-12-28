@@ -17,6 +17,11 @@ namespace ide_table {
 // ide_bus leaves it (ide_bus::updateIntrq drives it). `iordy` false (`iordy =
 // off`, an Amiga 1200): IORDY is never driven, only pulled up weakly.
 void begin(bool iordy);
+
+// Sharing the cable with a real drive (docs/cable-sharing.md): ours answers
+// only as device `ours` (0, 1, or 2 for nothing). Before begin().
+void share(uint8_t ours);
+extern bool sharing_on;  // share()'s, for core 1's loop to test inline
 // The write side's PIO block, claimed by begin() (pio_plan's table_write).
 bool running();
 // Once bus_observer has started: core 1 reads Status reads from its ring.
@@ -36,6 +41,12 @@ struct Image {
 // Into the entries, Status (and Alternate Status) last, and as BSY while a
 // busy write the DMA made isn't yet accounted for (the busy rule).
 void publish(const Image& image);
+
+// Sharing: the device model's view of the selection, once core 1 has given it
+// every write (it knows of resets, which the interrupt doesn't). Returns true
+// if ours has been selected since the last call: INTRQ is then to be driven
+// again.
+bool syncSelection(bool external);
 
 // The next write from W's ring (the sample as ide_bus's write samples read).
 bool popWrite(uint32_t& sample);

@@ -12,6 +12,7 @@ On `main` since 0.37.0-dev.1; draining that doesn't wait for the card is 0.37.0-
   - **Long copies** run at the card's speed, about 8 MB/s, cache or not.
   - **Hosts writing near the card's speed** (6 MB/s steady) see more slow writes with any cache than without (14-21 over 20 ms, against 7). Core 0 copies each sector in and out of the cache and feeds the card itself (the SDIO driver uses no DMA), and at that pace the copies use up the time the card needs. Retro PCs write well below it: the Evesham 2.0-3.6 MB/s.
 - **Suggested for the next board:** keep the PSRAM's footprint, but leave the part off unless something else needs it (the HDD Synth's samples when its code merges in). The firmware copes with no chip (`psram=none`). The cache in RAM works on rev 0.3 boards too.
+- **The owner's plan (28 Dec 2026): drop the PSRAM on the next hardware revision.** That frees GPIO 47. Still to settle then: whether to keep the empty footprint, for the HDD Synth's samples or a large folder disk's tables ([two-drives.md](two-drives.md)). Write caching doesn't depend on it.
 
 ## Why a write cache
 
