@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1040" width="1200" height="1040" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" role="img" aria-labelledby="t d">
+<title id="t">How the IDE Synth Bay works, and how it fits different machines</title>
+<desc id="d">Top: 1, the PC asks for a sector over the IDE cable, as it would from any drive. 2, on the Bay's RP2350 one core only answers the PC, while the other fetches from the card. 3, the microSD card holds the hard disk images and CD-ROM discs. The Bay also tells an IDE Synth what it is doing and sends CD audio to a sound card. Bottom: at every power-up and reset the Bay starts with safe answers. If the PC isn't using an ISA card, waits when the drive asks it to, and has moved 1,000 sectors, the Bay switches to its fast lane and offers DMA. Otherwise it stays on safe answers. Some machines are set by hand: isa = on for the ICL 386, register_table = on for a Pentium 200 and the Amiga 1200.</desc>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#d9a93f"/></marker>
+<marker id="b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9db4bd"/></marker>
+</defs>
+<rect width="1200" height="1040" rx="14" fill="#15191c"/>
+<text x="40" y="52" fill="#f4f3ea" font-size="28" font-weight="bold">How the IDE Synth Bay stands in for a drive</text>
+
+<!-- the Bay -->
+<rect x="372" y="84" width="560" height="376" rx="14" fill="none" stroke="#d9a93f" stroke-width="2.5" stroke-dasharray="9 6"/>
+<rect x="388" y="70" width="156" height="28" fill="#15191c"/>
+<text x="398" y="91" fill="#d9a93f" font-size="20" font-weight="bold">IDE Synth Bay</text>
+
+<!-- 1 PC -->
+<g fill="#f4f3ea">
+<rect x="40" y="118" width="222" height="324" rx="10" fill="#242b30"/>
+<text x="58" y="152" font-size="22" font-weight="bold">1  Your PC</text>
+<text x="58" y="177" font-size="15" fill="#9db4bd">DOS, Windows or Amiga</text>
+<rect x="104" y="196" width="94" height="66" rx="6" fill="#c9c7ba"/><rect x="112" y="204" width="78" height="50" rx="2" fill="#1d3a4a"/>
+<text x="119" y="225" font-size="14" font-family="Menlo, Consolas, monospace">C:\&gt;_</text>
+<rect x="84" y="268" width="134" height="30" rx="4" fill="#c9c7ba"/><rect x="156" y="277" width="50" height="5" fill="#5d6b74"/><circle cx="98" cy="283" r="4" fill="#d9a93f"/>
+<text x="58" y="340" font-size="18"><tspan font-weight="bold">Asks</tspan> for a sector</text>
+<path d="M58 358H244" stroke="#46525a" stroke-width="1.5"/>
+<text x="58" y="386" font-size="18"><tspan font-weight="bold">Sees</tspan> an ordinary</text>
+<text x="58" y="409" font-size="18">hard disk or CD-ROM</text>
+</g>
+
+<!-- IDE cable -->
+<path d="M274 262H386" stroke="#d9a93f" stroke-width="7" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="318" y="235" fill="#d9a93f" font-size="18" font-weight="bold" text-anchor="middle">IDE cable</text>
+
+<!-- 2 RP2350 -->
+<g fill="#f4f3ea">
+<rect x="396" y="118" width="286" height="324" rx="10" fill="#242b30"/>
+<text x="414" y="152" font-size="22" font-weight="bold">2  RP2350</text>
+<text x="414" y="177" font-size="15" fill="#9db4bd">two-core microcontroller</text>
+<rect x="408" y="194" width="262" height="104" rx="8" fill="#323c43" stroke="#d9a93f" stroke-width="2.5"/>
+<text x="422" y="221" font-size="17" font-weight="bold" fill="#d9a93f">One core answers the PC</text>
+<text x="422" y="247" font-size="16">It does nothing else, so an</text>
+<text x="422" y="268" font-size="16">answer never waits for the card</text>
+<path d="M539 302V322" stroke="#d9a93f" stroke-width="3" marker-start="url(#a)" marker-end="url(#a)"/>
+<rect x="408" y="326" width="262" height="104" rx="8" fill="#323c43"/>
+<text x="422" y="353" font-size="17" font-weight="bold">The other fetches the data</text>
+<text x="422" y="379" font-size="16">It reads the next sector early</text>
+<text x="422" y="400" font-size="16">and runs everything else</text>
+</g>
+
+<path d="M688 378H746" stroke="#d9a93f" stroke-width="4" marker-start="url(#a)" marker-end="url(#a)"/>
+
+<!-- 3 card -->
+<g fill="#f4f3ea">
+<rect x="752" y="118" width="164" height="324" rx="10" fill="#242b30"/>
+<text x="768" y="152" font-size="22" font-weight="bold">3  microSD</text>
+<text x="768" y="177" font-size="15" fill="#9db4bd">files on a card</text>
+<path d="M800 196H848L868 216V292H800Z" fill="#323c43" stroke="#9db4bd" stroke-width="2"/>
+<g fill="#d9a93f"><rect x="808" y="203" width="6" height="15"/><rect x="818" y="203" width="6" height="15"/><rect x="828" y="203" width="6" height="15"/><rect x="838" y="203" width="6" height="15"/></g>
+<text x="768" y="332" font-size="17" font-weight="bold">Disk images</text>
+<text x="768" y="353" font-size="15" fill="#9db4bd">.IMG</text>
+<text x="768" y="383" font-size="17" font-weight="bold">CD-ROM discs</text>
+<text x="768" y="404" font-size="15" fill="#9db4bd">.ISO, .CUE + .BIN</text>
+</g>
+
+<!-- outputs -->
+<path d="M938 200H986" stroke="#9db4bd" stroke-width="3" marker-end="url(#b)"/>
+<path d="M938 360H986" stroke="#9db4bd" stroke-width="3" marker-end="url(#b)"/>
+<g fill="#f4f3ea">
+<rect x="994" y="118" width="166" height="154" rx="10" fill="#242b30"/>
+<text x="1010" y="149" font-size="18" font-weight="bold">IDE Synth</text>
+<text x="1010" y="176" font-size="15">Told what the drive</text>
+<text x="1010" y="196" font-size="15">does and where the</text>
+<text x="1010" y="216" font-size="15">head is, so it can</text>
+<text x="1010" y="236" font-size="15">play the sounds</text>
+<text x="1010" y="259" font-size="14" fill="#9db4bd">optional</text>
+<rect x="994" y="288" width="166" height="154" rx="10" fill="#242b30"/>
+<text x="1010" y="319" font-size="18" font-weight="bold">Sound card</text>
+<text x="1010" y="346" font-size="15">Gets the music from</text>
+<text x="1010" y="366" font-size="15">a CD's audio tracks</text>
+<text x="1010" y="429" font-size="14" fill="#9db4bd">PCB rev 0.4</text>
+</g>
+
+<!-- choices -->
+<path d="M40 496H1160" stroke="#46525a" stroke-width="1.5"/>
+<text x="40" y="540" fill="#f4f3ea" font-size="28" font-weight="bold">How it fits the machine it's in</text>
+<text x="40" y="568" fill="#9db4bd" font-size="17">Left to itself, it starts safe and speeds up only once the PC has shown it can keep up.</text>
+
+<g fill="#f4f3ea">
+<rect x="40" y="592" width="196" height="150" rx="10" fill="#242b30"/>
+<text x="56" y="622" font-size="19" font-weight="bold">Safe answers</text>
+<text x="56" y="650" font-size="16">Where it starts at</text>
+<text x="56" y="671" font-size="16">every power-up and</text>
+<text x="56" y="692" font-size="16">reset. Slower, but</text>
+<text x="56" y="713" font-size="16">works widely</text>
+
+<rect x="288" y="592" width="196" height="150" rx="10" fill="#323c43"/>
+<text x="304" y="622" font-size="19" font-weight="bold">An ISA card?</text>
+<text x="304" y="650" font-size="16">Those pass on every</text>
+<text x="304" y="671" font-size="16">read the PC makes,</text>
+<text x="304" y="692" font-size="16">even ones not meant</text>
+<text x="304" y="713" font-size="16">for the drive</text>
+
+<rect x="536" y="592" width="196" height="150" rx="10" fill="#323c43"/>
+<text x="552" y="622" font-size="19" font-weight="bold">Does it wait?</text>
+<text x="552" y="650" font-size="16">The Bay holds back a</text>
+<text x="552" y="671" font-size="16">few answers, to see</text>
+<text x="552" y="692" font-size="16">if the PC waits when</text>
+<text x="552" y="713" font-size="16">it's asked to</text>
+
+<rect x="924" y="592" width="236" height="150" rx="10" fill="#242b30" stroke="#d9a93f" stroke-width="2.5"/>
+<text x="940" y="622" font-size="19" font-weight="bold" fill="#d9a93f">Fast lane, and DMA</text>
+<text x="940" y="650" font-size="16">Data skips the busy core.</text>
+<text x="940" y="671" font-size="16">Windows can use DMA too</text>
+<text x="940" y="701" font-size="15" fill="#9db4bd">Athlon XP, Windows 98:</text>
+<text x="940" y="721" font-size="15" fill="#9db4bd">learned with no settings</text>
+</g>
+<g stroke="#d9a93f" stroke-width="5">
+<path d="M240 667H280" marker-end="url(#a)"/><path d="M488 667H528" marker-end="url(#a)"/><path d="M736 667H914" marker-end="url(#a)"/>
+</g>
+<g fill="#d9a93f" font-size="17" font-weight="bold" text-anchor="middle">
+<text x="507" y="650">no</text><text x="822" y="650">yes</text></g>
+<text x="822" y="695" fill="#9db4bd" font-size="15" text-anchor="middle">and 1,000 sectors</text>
+<text x="822" y="714" fill="#9db4bd" font-size="15" text-anchor="middle">have gone by</text>
+
+<!-- stay safe -->
+<path d="M634 746V786H138V752" fill="none" stroke="#9db4bd" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#b)"/>
+<path d="M386 746V786" stroke="#9db4bd" stroke-width="3" stroke-dasharray="8 6"/>
+<g fill="#f4f3ea" font-size="16" font-weight="bold"><text x="396" y="768">yes</text><text x="644" y="768">no</text></g>
+<text x="262" y="808" fill="#9db4bd" font-size="16" text-anchor="middle">stays on safe answers</text>
+<text x="1160" y="791" fill="#9db4bd" font-size="16" text-anchor="end">With a CD-ROM fitted, it doesn't use the fast lane or DMA by itself.</text>
+
+<!-- by hand -->
+<text x="40" y="852" fill="#f4f3ea" font-size="20" font-weight="bold">Machines we set by hand, with a line or two in HDDSYNTH.INI</text>
+<g fill="#f4f3ea">
+<rect x="40" y="870" width="360" height="130" rx="10" fill="#242b30"/>
+<text x="56" y="899" font-size="18" font-weight="bold">ICL 386, 16-bit ISA card</text>
+<text x="56" y="923" font-size="16" fill="#d9a93f" font-family="Menlo, Consolas, monospace">isa = on</text>
+<text x="56" y="952" font-size="16">Lets go of the PC's wait line if it's held</text>
+<text x="56" y="973" font-size="16">too long, so the ISA bus can't freeze</text>
+
+<rect x="420" y="870" width="360" height="130" rx="10" fill="#242b30"/>
+<text x="436" y="899" font-size="18" font-weight="bold">Pentium 200, doesn't always wait</text>
+<text x="436" y="923" font-size="16" fill="#d9a93f" font-family="Menlo, Consolas, monospace">register_table = on</text>
+<text x="436" y="952" font-size="16">Keeps every answer ready in advance,</text>
+<text x="436" y="973" font-size="16">so it works even if the PC won't wait</text>
+
+<rect x="800" y="870" width="360" height="130" rx="10" fill="#242b30"/>
+<text x="816" y="899" font-size="18" font-weight="bold">Amiga 1200</text>
+<text x="816" y="923" font-size="16" fill="#d9a93f" font-family="Menlo, Consolas, monospace">register_table = on, iordy = off</text>
+<text x="816" y="952" font-size="16">The same ready answers, and it never</text>
+<text x="816" y="973" font-size="16">touches the wait line</text>
+</g>
+</svg>

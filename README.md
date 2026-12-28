@@ -24,6 +24,12 @@
 - **From the 386 to Windows 98:** PIO modes 0-3 and multiword DMA 2, two drives on one cable, CD-ROM discs swapped from the PC with [SynthMinder](https://github.com/MaverickUK/SynthMinder).
 - **Sounds like the drive it replaces:** it tells an [IDE Synth](https://github.com/MaverickUK/IDESynth) exactly what it's doing and where the head goes and can even slow itself to run at the speed of a specific hard drive.
 
+## How it works
+
+![How the IDE Synth Bay works: one core of its RP2350 answers the PC over the IDE cable while the other fetches from disk images and CD-ROM discs on a microSD card. It starts with safe answers and moves to a fast lane and DMA once it has learned that the PC isn't using an ISA card and waits when asked; the ICL 386, Pentium 200 and Amiga 1200 are set by hand](docs/how-it-works.svg)
+
+More detail: [how it learns the PC](docs/auto-bus.md), and [which settings suit which computer](docs/settings.md).
+
 ## Quick start
 
 1. **Flash the firmware:** hold **BOOTSEL** while plugging the board into USB, then copy `.uf2` (or `-bb48-drive-` on the BB48 prototype) from the [latest release](https://github.com/MaverickUK/IDESynthBay/releases/latest) onto the `RP2350` drive.
