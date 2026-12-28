@@ -14,7 +14,7 @@ The first board arrived on 11 Dec and runs branch `rev04-firmware` (0.35.3-dev.1
 | 3. The card's power switch (GPIO 43) | done: power cut once if SDIO won't start | a card stuck in SPI mode came back on SDIO (`card_power_cycles=1`); the rail not yet measured |
 | 5. DASP# (GPIO 32), the case's disk light | done | lights the Packard Bell's case light with the board's LED (27 Dec) |
 | 5. PDIAG# (33), CSEL (42) | read only, for `p` | `CSEL=0` on the adapter's cable, `PDIAG#=1` |
-| 1. IOCS16# (GPIO 2) | done since 0.20.0 (`iocs16.pio`) | not yet: only the ICL 386's ISA card uses it |
+| 1. IOCS16# (GPIO 2) | done since 0.20.0 (`iocs16.pio`) | works on the ICL 386's ISA card with no added wire (28 Dec) |
 | 4. Series resistors (0 Ω fitted) | none needed | not yet looked at with a scope |
 | 2. The 44-pin header, 8. Molex and 44-pin power | none needed | Molex runs the board in the Packard Bell, alone and with USB, neither feeding the other (27 Dec); the 44-pin header not yet tried |
 | 9. IORDY's backup pull-up (R53) | none needed | not yet |
@@ -39,7 +39,7 @@ From [pcb-bringup-rev04.md](pcb-bringup-rev04.md), what's left that needs only t
 
 The only test that needs the ICL 386, and the reason rev 0.4 wires IOCS16#.
 - `pcb_drive` with `isa = on` serving `ICL386MB.IMG` through the 386's ISA card: MS-DOS 5 boots and runs, every data word right (without IOCS16# each word's high byte was wrong, 0.20.0).
-- Then branch `iordy-watchdog-strobes` (the watchdog that starts over at every strobe, [pcb-rev04.md](pcb-rev04.md#bring-up-tests-owed)): it boots and runs as above, and `s` shows `iordy_early` low. Then merge it. It's in the HDD Synth Pro repository: bring it over as `rev04-firmware` was, onto today's `main`.
+- ~~Then branch `iordy-watchdog-strobes` (the watchdog that starts over at every strobe): it boots and runs as above.~~ Done, 28 Dec, as 0.37.0-dev.18. `iordy_early` was expected to be low and isn't (CHANGELOG).
 - **Check `ICL386.IMG` first:** macOS wrote to it on 11 Dec (above). `DIR /A` on the 386 shows any new folders; a backup copy back onto the card is surest.
 - DASP#: if the 386's case has an HDD LED on the motherboard, it should follow the drive (step 5).
 - **Done when:** both boot clean, `iordy-watchdog-strobes` is merged, and CLAUDE.md's *Next* item 2 is struck off.
