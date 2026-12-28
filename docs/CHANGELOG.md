@@ -4,6 +4,16 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.18] - 2026-12-28 (branch `iordy-watchdog-strobes`)
+
+### Fixed
+- **The IORDY watchdog (`isa = on`) starts its count over at every strobe**, not only when it sees IORDY high: 0.32.3-dev.2's, brought over from the HDD Synth Pro repository onto today's `main` (`iordy_watchdog.pio`, its set-up in `ide_bus.cpp`, `test_iordy_watchdog_sim.py`). The old one could take a run of back-to-back data reads for one long hold and release IORDY in the middle of one ([atapi.md](atapi.md#a-wrong-data-word-on-the-evesham-doom-quits-10-nov-2026-0320)). Nothing changes with `isa = off`.
+
+### Tested
+- Native tests: 118,031 checks, 0 failures. Simulation: 607 passed. Core 1's layout is where it was, so no speed run is needed.
+- **On the ICL 386 (PCB rev 0.4, `isa = on`, `ICL386.IMG`):** it runs as with dev.17: MS-DOS boots, a copied file compares equal with `FC /B`, and Wolfenstein 3D and Doom run. The console log covers the first 3,195 commands, until the Mac's USB hub dropped out: none failed but the BIOS's DEVICE RESET probe (as on dev.17), `iordy_ignored=0`, no read held past 1,270 ns.
+- **`iordy_early` didn't fall,** as the plan expected: 1.23 million at 1,516 commands, against 1.30 million at 1,529 on dev.17. None were data reads (`iordy_early_data=0`). Probably the watchdog's normal work: both versions release IORDY after 23 µs with no strobe, so a Status poll that comes later than that, with the drive still selected, starts early, and `ide_bus` pulls IORDY low again at the strobe. Not measured.
+
 ## [0.37.0-dev.17] - 2026-12-27 (branch `activity-light`)
 
 ### Added

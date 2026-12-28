@@ -42,7 +42,7 @@ You'll need what rev 0.3 needed (a multimeter with a continuity beeper, USB-C, t
 ## 5. DASP#: the case's disk light
 
 - [ ] On the USB adapter there's no light to watch: with a meter or scope on header pin 39, run a read (`-m speed`): it goes low while commands run and for `LED_MIN_MS` after, as the board's LED does. *11 Dec: `p` caught `DASP#=0` during a burst of writes; not yet with a meter.*
-- [x] **On a retro PC** with its case's HDD LED on the motherboard's header: the light follows the drive's activity. *27 Dec: the Packard Bell (Pentium 200), its case light flashing with the board's green LED.* If it's lit all the time or never, check pin 39's route through the bus switch, and that the LED's resistor is to 5 V (the host's side), not to ground.
+- [x] **On a retro PC** with its case's HDD LED on the motherboard's header: the light follows the drive's activity. *27 Dec: the Packard Bell (Pentium 200), its case light flashing with the board's green LED; 28 Dec: the ICL 386's too.* If it's lit all the time or never, check pin 39's route through the bus switch, and that the LED's resistor is to 5 V (the host's side), not to ground.
 
 ## 6. The drive's tests
 
@@ -51,8 +51,8 @@ You'll need what rev 0.3 needed (a multimeter with a continuity beeper, USB-C, t
 
 ## 7. IOCS16# and the ICL 386
 
-- [ ] `isa = on`, `ICL386MB.IMG`, the ICL 386's ISA card: MS-DOS 5 boots, and reads every data word right (without IOCS16# each word's high byte was wrong, 0.20.0).
-- [ ] **The strobe-aware IORDY watchdog** (branch `iordy-watchdog-strobes`): the test [pcb-rev04.md](pcb-rev04.md#bring-up-tests-owed) owes, then merge that branch.
+- [x] `isa = on`, `ICL386MB.IMG`, the ICL 386's ISA card: MS-DOS 5 boots, and reads every data word right (without IOCS16# each word's high byte was wrong, 0.20.0). *28 Dec, 0.37.0-dev.17 with `ICL386.IMG` and no IOCS16# wire: boots, a 300,000-byte file copied and `FC /B` finds no differences, Wolfenstein 3D runs. No read or write failed, `iordy_ignored=0`, Status reads up to 1,270 ns.*
+- [x] **The strobe-aware IORDY watchdog** (branch `iordy-watchdog-strobes`). *28 Dec, 0.37.0-dev.18: the ICL 386 boots and runs as with dev.17, a copied file compares equal, Wolfenstein 3D and Doom run. `iordy_early` stays as high as before, all of it register reads the 386 waited for (CHANGELOG).*
 
 ## 8. The 44-pin header and the Molex input
 

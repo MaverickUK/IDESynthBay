@@ -31,7 +31,7 @@ Two kinds of host, and the lane is wrong for both:
 | `iordy_ignored` (`NOIORDY` lines) | reads the host ended while IORDY was still low (`iordy_check.pio`): a host that didn't wait | Pentium (BIOS detection): above 0. Evesham, USB adapter: 0. Under early answers it also counts reads whose data was already on DD when the strobe ended (the program lets IORDY go 40 ns after driving DD): the data was good, but the host still didn't wait, which is what the rule needs to know |
 | `iordy_slow` (with `iordy_max_ns`) | reads IORDY held over 400 ns (`iordy_timer.pio`) | On the lane, both waited through every long hold: the Evesham about 1,400 reads over 1,250 ns a benchmark, the USB adapter about 10 a speed run, `iordy_ignored` 0 on both. Under early answers most holds are shorter, so a long one is the test of whether a host waits |
 | `rd_t1_ns`, `rd_strobe_ns` (`bus_timing.pio`, when no DMA is offered) | each read's chip-select-to-strobe time and strobe length: compatible timing has a t1 of a cycle or two | Pentium, Windows 95's driver: t1 80 ns, strobes 175-195 ns |
-| `iordy_early` | reads that started before IORDY was low | not a signal by itself. On the Evesham up to 0.32.0 they came from `iordy_watchdog` releasing IORDY while the drive sat selected (a CD-ROM forced `isa` on); with no watchdog, none at all (0.32.1, docs/atapi.md) |
+| `iordy_early` | reads that started before IORDY was low | not a signal by itself. On the Evesham up to 0.32.0 they came from `iordy_watchdog` releasing IORDY while the drive sat selected (a CD-ROM forced `isa` on); with no watchdog, none at all (0.32.1, docs/atapi.md). The ICL 386 (`isa = on`) counts millions, none of them data reads, with the old watchdog and with 0.37.0-dev.18's |
 
 ## The design
 
