@@ -47,6 +47,7 @@ More detail: [how it learns the PC](docs/auto-bus.md), and [which settings suit 
 | [Choosing the bus program](docs/auto-bus.md) | How the drive learns the PC and picks its fastest way of answering |
 | [Two drives](docs/two-drives.md) and [the CD-ROM](docs/atapi.md) | Device 1, ISOs, BIN/CUE, swapping discs |
 | [The IDE Synth link](docs/activity-link.md) | What the drive tells the synth, and seek timing |
+| [SynthWifi](docs/synthwifi.md) | Changing discs and settings from a phone, with SynthWifi in the synth's place |
 | [The PCB](docs/pcb.html) | The board, its bring-up and [rev 0.4](docs/pcb-rev04.md) |
 | [Building and testing](docs/building.md) | The builds, the tests, the rig, and the deeper technical pages |
 | [History](docs/history.md) | From a dev board on a breadboard to a PCB, and the names along the way |

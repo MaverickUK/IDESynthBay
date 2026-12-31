@@ -119,6 +119,13 @@ ImageFile* openDevice1Image(const char* name, Print& log, bool read_only = false
 // Folders, hidden files and names longer than `size` are passed over.
 bool listStart();
 int listNext(char* name, size_t size);
+// The same for SynthWifi's pages (bay_wifi.cpp), with each file's size and
+// FAT modify date and time (date << 16 | time). A listing of its own: the
+// control program's may be under way.
+bool libraryStart();
+int libraryNext(char* name, size_t size, uint64_t& bytes, uint32_t& stamp);
+// Up to `n` bytes from `offset` of file `name`: how many, or -1.
+int readAt(const char* name, uint32_t offset, uint8_t* out, uint32_t n);
 // A CD's BIN for its audio tracks, beside the disc's own image, which is open
 // already (as device 0's or 1's). `name` must outlive it. Reads are retried as
 // device 1's are.

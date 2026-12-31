@@ -4,6 +4,15 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.24] - 2026-12-31 (branch `claude/synthwifi-library`)
+
+### Added
+- **SynthWifi on the Synth Link** ([synthwifi.md](synthwifi.md)): plugged into J3 in the IDE Synth's place, its web pages list the card's discs with their covers and infos (`DOOM.PNG` and `DOOM.TXT` beside `DOOM.ISO`), change the disc, and change the four settings the Windows program may. `$SBQ` and `$SBC` sentences, the FDD Synth Duo's with other letters; changes are announced as they happen (`$SBE`). `$HDA` and `$HDE` stop while it's there. No memory used until its first request. New: `wifi_link.*`, `disc_library.h`, `bay_wifi.*`; console `s` shows `wifi=`.
+
+### Tested
+- Native tests: 118,386 checks, 0 failures. Core 1's layout hasn't moved, in either drive build.
+- **Not yet on a board.**
+
 ## [0.37.0-dev.23] - 2026-12-28 (branch `amiga-1200`)
 
 ### Fixed

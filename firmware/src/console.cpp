@@ -36,6 +36,7 @@
 #include "activity.h"
 #include "auto_bus.h"
 #include "activity_link.h"
+#include "bay_wifi.h"
 #include "drive_config.h"
 #include "drive_params.h"
 #include "drive_timing.h"
@@ -496,6 +497,7 @@ static void printStats() {
                   (unsigned long)g_head.replaced(), head);
     Serial.printf(" hdm_valid=%lu hdm_rejected=%lu link_rx_errors=%lu", (unsigned long)g_synth.valid(),
                   (unsigned long)g_synth.rejected(), (unsigned long)g_link_rx_errors);
+    bay_wifi::printStats();
     const SeekModel* model = g_seek.active() ? &g_seek.model() : nullptr;
     uint32_t commands = g_seek.commands();
     Serial.printf(" seek_timing=%s seek_active=%d seek_rpm=%ld seek_actuator=%s", seek_timing::settingName(g_config.seek_timing),

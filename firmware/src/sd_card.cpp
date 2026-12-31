@@ -175,6 +175,7 @@ static FsFile s_device1_image;
 // place in it is kept apart from the data reads'.
 static FsFile s_audio;
 static FsFile s_list;  // the root folder, while it's being listed (listNext)
+static FsFile s_library;  // likewise, for SynthWifi (libraryNext)
 // Times the card was started again after it stopped answering, from any
 // path: device 0's reads (reattach), device 1's, or `S` and `M` finding it
 // silent. printCardChanges() prints a CARD line for each.
@@ -400,6 +401,7 @@ static bool reattach(uint32_t now) {
     s_device1_image.close();  // reopened by name at its next read (device1Attempt)
     s_audio.close();          // likewise
     s_list.close();
+    s_library.close();
     if (!startCard()) {
         s_watch.cameBackWithout("can't mount", now);
         return false;
@@ -1133,6 +1135,43 @@ int listNext(char* name, size_t size) {
     const bool failed = s_list.getError() != 0;
     s_list.close();
     return failed ? -1 : 0;
+}
+
+bool libraryStart() {
+    s_library.close();
+    return s_sd.fatType() != 0 && s_watch.usable() && s_library.open("/", O_RDONLY);
+}
+
+int libraryNext(char* name, size_t size, uint64_t& bytes, uint32_t& stamp) {
+    if (!s_library.isOpen() || !s_watch.usable()) {
+        s_library.close();
+        return -1;
+    }
+    FsFile f;
+    if (!f.openNext(&s_library, O_RDONLY)) {
+        const bool failed = s_library.getError() != 0;
+        s_library.close();
+        return failed ? -1 : 0;
+    }
+    // One entry a call, whatever it is: a folder of thousands never holds core 0 up
+    name[0] = '\0';
+    if (!f.isDir() && !f.isHidden() && !f.isSystem() && f.getName(name, size)) {
+        uint16_t date = 0, time = 0;
+        f.getModifyDateTime(&date, &time);
+        bytes = f.fileSize();
+        stamp = uint32_t(date) << 16 | time;
+    }
+    f.close();
+    return 1;
+}
+
+int readAt(const char* name, uint32_t offset, uint8_t* out, uint32_t n) {
+    if (!s_sd.fatType() || !s_watch.usable()) return -1;
+    FsFile f;
+    if (!f.open(name, O_RDONLY)) return -1;
+    const int got = f.seekSet(offset) ? f.read(out, n) : -1;
+    f.close();
+    return got;
 }
 
 // The folder served for device 1. Entries are found again by their index in
