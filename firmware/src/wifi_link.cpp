@@ -98,7 +98,7 @@ void Link::take(char c, uint32_t now_ms) {
         too_long_ = false;
     }
     if (c != '\n') {
-        if (line_len_ < LINE_MAX) line_[line_len_++] = c;
+        if (line_len_ < REQUEST_MAX) line_[line_len_++] = c;
         else too_long_ = true;
         return;
     }

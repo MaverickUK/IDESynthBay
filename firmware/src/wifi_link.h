@@ -85,7 +85,7 @@ protected:
 
 class Link {
 public:
-    static constexpr uint32_t LINE_MAX = 160;
+    static constexpr uint32_t REQUEST_MAX = 160;  // (not LINE_MAX: a macro in macOS's <limits.h>)
     static constexpr uint32_t REPLY_MAX = 2048;
     static constexpr uint32_t WATCH_MS = 250;
     static constexpr uint32_t HOLD_MS = 900;      // SynthWifi waits 1,200 ms for a reply to start
@@ -128,13 +128,13 @@ private:
     void watch();
 
     Bay& bay_;
-    char line_[LINE_MAX + 1] = {};
+    char line_[REQUEST_MAX + 1] = {};
     uint32_t line_len_ = 0;
     bool too_long_ = false;
     char out_[REPLY_MAX];
     uint32_t len_ = 0, at_ = 0, room_ = REPLY_MAX;
     uint8_t bytes_[1536];  // a piece of a cover, or an info's text
-    char request_[LINE_MAX + 1] = {};  // the one being answered
+    char request_[REQUEST_MAX + 1] = {};  // the one being answered
     uint32_t request_len_ = 0;         // 0: none
     uint32_t request_ms_ = 0;          // when it came
     bool saving_ = false;              // it's a SET, and the file is being written
