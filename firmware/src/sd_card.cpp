@@ -1120,7 +1120,8 @@ bool listStart() {
     return s_sd.fatType() != 0 && s_watch.usable() && s_list.open("/", O_RDONLY);
 }
 
-int listNext(char* name, size_t size) {
+int listNext(char* name, size_t size, char* text, size_t text_size, size_t& len) {
+    len = 0;
     if (!s_list.isOpen() || !s_watch.usable()) {
         s_list.close();
         return -1;
@@ -1129,6 +1130,10 @@ int listNext(char* name, size_t size) {
     while (f.openNext(&s_list, O_RDONLY)) {
         const bool file = !f.isDir() && !f.isHidden() && !f.isSystem();
         const size_t n = file ? f.getName(name, size) : 0;
+        if (n > 4 && strcasecmp(name + n - 4, ".txt") == 0) {  // read now: opening it by name would search the folder
+            const int got = f.read(text, text_size);
+            if (got > 0) len = size_t(got);
+        }
         f.close();
         if (n) return 1;
     }

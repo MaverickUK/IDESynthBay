@@ -5,6 +5,8 @@
 #include "audio_out.h"
 #include "disc_change.h"
 #include "disc_list.h"
+#include "disc_titles.h"
+#include "heap_limit.h"
 #include "host_settings.h"
 #include "mmc.h"
 #include "sd_card.h"
@@ -12,7 +14,10 @@
 namespace bay_control {
 namespace {
 
+constexpr size_t HEAP_LEFT = 16 * 1024;  // for the rest of the firmware: titles are only nice to have
+
 DiscList s_list;
+DiscTitles s_titles;
 
 // STATUS's answer (mmc::BAY_STATUS_BYTES), little-endian
 void status(uint8_t* out) {
@@ -56,10 +61,15 @@ bool request(uint8_t* b) {
             return true;
         case mmc::BAY_LIST:
             s_list.page(uint16_t(b[5] << 8 | b[6]), b);
+            b[6] = s_list.state() == DiscList::READY && s_titles.any();
+            return true;
+        case mmc::BAY_TITLES:
+            s_titles.page(s_list, uint16_t(b[5] << 8 | b[6]), b);
             return true;
         case mmc::BAY_REFRESH:
             if (s_list.state() == DiscList::READING) return true;
             s_list.start();
+            s_titles.clear();
             if (!sd_card::listStart()) s_list.finish(false);
             return true;
         case mmc::BAY_DISC: {
@@ -92,11 +102,15 @@ bool request(uint8_t* b) {
 void service() {
     if (s_list.state() != DiscList::READING) return;
     char name[DiscList::NAME];
-    const int r = sd_card::listNext(name, sizeof name);
-    if (r > 0)
-        s_list.add(name);
-    else
+    static char text[DiscTitles::TEXT];
+    size_t len;
+    const int r = sd_card::listNext(name, sizeof name, text, sizeof text, len);
+    if (r <= 0) {
         s_list.finish(r == 0);
+        return;
+    }
+    s_list.add(name);
+    if (len) s_titles.add(name, text, len, heapFree() >= HEAP_LEFT + s_titles.growth());
 }
 
 }  // namespace bay_control

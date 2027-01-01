@@ -8,6 +8,9 @@ SYNTHBAY.EXE   IDE Synth Bay 9x, for Windows 95 and 98. Controls the drive from
                here to install it on the hard disk; it then starts with
                Windows.
 
+               It shows a disc's full name if the SD card has one: for
+               DOOM.ISO, a file DOOM.TXT with the line  title=Doom
+
                To remove it: click its icon, untick "Start with Windows" and
                choose Exit, then delete SYNTHBAY.EXE from the Windows folder.
 

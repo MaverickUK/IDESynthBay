@@ -25,7 +25,7 @@ Power the XIAO from its own USB-C: J3's pin 1 is an input to this board, not an 
 As on the FDD Synth Duo: files beside the disc on the card, with its name less the extension. Put them there on a computer; the drive only reads them.
 
 - `DOOM.PNG` beside `DOOM.ISO` or `DOOM.CUE`: its cover, square, 256 by 256 or so, up to 64 KB (SynthWifi takes no bigger one at this speed). It crosses the link once, then the browser keeps it: 20 KB takes about 3 s at 115200 baud.
-- `DOOM.TXT`: lines of `key=value`, up to 1.5 KB; `#` or `;` starts a comment. `title`, `description`, `publisher` and `year` are shown as such, any other key is listed.
+- `DOOM.TXT`: lines of `key=value`, up to 1.5 KB; `#` or `;` starts a comment. `title`, `description`, `publisher` and `year` are shown as such, any other key is listed. The Windows program shows the `title` too, up to 64 bytes of it ([windows-control.md](windows-control.md#the-discs-full-names)).
 
 ```
 title=Doom

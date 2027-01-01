@@ -6,7 +6,7 @@ A small program in Windows 95's system tray that changes the CD image, sets the 
 
 ## What it does
 
-- **Tray menu:** the disc images on the SD card, the one in the drive ticked; *Eject*; *Volume*; *Settings*; *Exit*.
+- **Tray menu:** the disc images on the SD card, by their full names if the card has them ([below](#the-discs-full-names)), the one in the drive ticked; *Eject*; *Volume*; *Settings*; *Exit*.
 - **Volume:** a slider for the CD audio, separate from the sound card's mixer.
 - **Status:** the disc, the track playing, firmware version, SD card state.
 - **Settings:** a chosen few from `HDDSYNTH.INI` (below).
@@ -28,10 +28,19 @@ One vendor command, opcode D0h, with a signature in the packet, so nothing else'
 | 6 Set volume | none | the master volume, 0-255, in the packet; on top of the one programs set |
 | 7 Settings | in | the settings offered below, and how the last save went |
 | 8 Set | out | `key=value`, saved in `HDDSYNTH.INI` |
+| 9 Titles | in | the discs' full names, in the same pages and order as List, empty for a disc without one (0.37.0-dev.25) |
 
-The layouts are in `src/mmc.h`, `src/bay_control.cpp` and `src/disc_list.h`.
+The layouts are in `src/mmc.h`, `src/bay_control.cpp`, `src/disc_list.h` and `src/disc_titles.h`.
 
 Core 1 checks the signature and hands the command to core 0, showing BSY meanwhile, as for a sector fetch. Core 0 answers from RAM; slow work (listing the card, changing the disc, writing the settings file) starts there and Status reports when it's done, so the hard disk is never held up behind it.
+
+### The discs' full names
+
+`DOOM.TXT` beside `DOOM.ISO`, with a line `title=Doom`, as SynthWifi's pages use ([synthwifi.md](synthwifi.md#a-discs-cover-and-info)): the menu, the settings and the status then say *Doom*. A disc without one goes by its file's name, and all are in the order of what's shown. Two discs with the same title (`GUEST.ISO` and `GUEST.CUE` share `GUEST.TXT`) have their files' names added.
+
+- The firmware reads each `.TXT` as it lists the folder, so nothing is searched for by name, and keeps only the titles, up to 64 bytes each. With under 16 KB of heap to spare it does without.
+- Byte 6 of List says whether there are any. Older firmware leaves it 0, so the program never sends it Titles and shows file names; an older program takes no notice of it. The protocol's version stays 1.
+- The card's text is UTF-8, and the program turns it into Windows-1252: `é` and curly quotes show, a character Windows 95 hasn't is `?`. Text that isn't UTF-8 (saved in Windows 95's Notepad) is taken as it is.
 
 ### New in the firmware
 

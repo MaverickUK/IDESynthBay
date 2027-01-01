@@ -118,7 +118,9 @@ ImageFile* openDevice1Image(const char* name, Print& log, bool read_only = false
 // listNext() until it isn't 1 (0: that was the last, -1: the card failed).
 // Folders, hidden files and names longer than `size` are passed over.
 bool listStart();
-int listNext(char* name, size_t size);
+// `text` gets a .TXT's first `text_size` bytes; `len` is how many, 0 for any
+// other file.
+int listNext(char* name, size_t size, char* text, size_t text_size, size_t& len);
 // The same for SynthWifi's pages (bay_wifi.cpp), with each file's size and
 // FAT modify date and time (date << 16 | time). A listing of its own: the
 // control program's may be under way.
