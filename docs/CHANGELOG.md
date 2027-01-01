@@ -4,6 +4,25 @@ All notable changes to this firmware. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.37.0-dev.25] - 2027-01-01 (branch `claude/synthwifi-library`)
+
+### Added
+- **The Windows program shows the discs' full names** ([windows-control.md](windows-control.md#the-discs-full-names)): the `title=` line of `DOOM.TXT` beside `DOOM.ISO`, the one SynthWifi's pages show, in its menu, settings, status and messages. Without one it's the file's name, as before. New vendor command 9, Titles (`disc_titles.h`), and a flag in List; older firmware and older copies of the program work with the new ones. **Install it again from the tools disc** to get it: the copy on the hard disk doesn't change by itself.
+
+### Tested
+- Native tests: 118,445 checks, 0 failures. Core 1's layout hasn't moved, in either drive build.
+- The program under Wine, with a stand-in for ASPI that answers from the firmware's own list code: full names, accents, `&`, two discs of one title, a disc picked, one that fails, a setting saved, and firmware without titles.
+- **Not yet on a board, nor on Windows 95.** Its imports weren't checked against a Windows 95 disk's DLLs; it uses no function it didn't before.
+
+## [0.37.0-dev.24] - 2026-12-31 (branch `claude/synthwifi-library`)
+
+### Added
+- **SynthWifi on the Synth Link** ([synthwifi.md](synthwifi.md)): plugged into J3 in the IDE Synth's place, its web pages list the card's discs with their covers and infos (`DOOM.PNG` and `DOOM.TXT` beside `DOOM.ISO`), change the disc, and change the four settings the Windows program may. `$SBQ` and `$SBC` sentences, the FDD Synth Duo's with other letters; changes are announced as they happen (`$SBE`). `$HDA` and `$HDE` stop while it's there. No memory used until its first request. New: `wifi_link.*`, `disc_library.h`, `bay_wifi.*`; console `s` shows `wifi=`.
+
+### Tested
+- Native tests: 118,386 checks, 0 failures. Core 1's layout hasn't moved, in either drive build.
+- **Not yet on a board.**
+
 ## [0.37.0-dev.23] - 2026-12-28 (branch `amiga-1200`)
 
 ### Fixed

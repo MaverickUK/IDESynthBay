@@ -471,6 +471,7 @@ void run_activity_light_tests();
 void run_audio_tone_tests();
 void run_cd_audio_tests();
 void run_bay_control_tests();
+void run_wifi_link_tests();
 void runFolderDiskTests();
 void runMmcTests();
 void runAtapiDeviceTests();
@@ -524,6 +525,7 @@ int main() {
     run_audio_tone_tests();
     run_cd_audio_tests();
     run_bay_control_tests();
+    run_wifi_link_tests();
     runFolderDiskTests();
     runMmcTests();
     runAtapiDeviceTests();

@@ -31,6 +31,7 @@
 #include "activity.h"
 #include "auto_bus.h"
 #include "activity_link.h"
+#include "bay_wifi.h"
 #include "drive_config.h"
 #include "drive_params.h"
 #include "drive_timing.h"
@@ -105,8 +106,25 @@ void postHeadTarget(uint32_t lba, uint32_t sectors, activity_link::Op op, uint64
 }
 
 static bool loopbackSending();
+static bool loopbackRunning();
+
+// What SynthWifi (bay_wifi.h) is owed: as much as the TX FIFO has room for,
+// so core 0 never waits. True while there's more.
+static bool sendWifi() {
+    uart_hw_t* hw = uart_get_hw(uart0);
+    uint32_t n;
+    const char* p = bay_wifi::pending(n);
+    uint32_t k = 0;
+    while (k < n && !(hw->fr & UART_UARTFR_TXFF_BITS)) hw->dr = uint8_t(p[k++]);
+    if (k) bay_wifi::sent(k);
+    return k < n;
+}
 
 void serviceLink() {
+    if (!loopbackRunning()) {  // the test wants $HDA and $HDE on the wire, whoever is there
+        bay_wifi::service(millis());
+        if (sendWifi() || bay_wifi::talking(millis())) return;  // the wire is SynthWifi's, not a synth's
+    }
     if (!g_link_on || loopbackSending()) return;
     activity_link::Fields f;
     f.busy = g_busy;
@@ -221,6 +239,8 @@ static struct {
 static bool loopbackSending() {
     return g_loopback.phase != decltype(g_loopback)::Phase::Off && g_loopback.model_sent < g_loopback.model_len;
 }
+
+static bool loopbackRunning() { return g_loopback.phase != decltype(g_loopback)::Phase::Off; }
 
 void startLoopback() {
     if (g_loopback.phase != decltype(g_loopback)::Phase::Off) return;
@@ -364,6 +384,8 @@ void serviceLinkRx() {
             ++g_link_rx_errors;
             continue;
         }
+        bay_wifi::take(char(dr & 0xFF), now);
+        if (bay_wifi::talking(now)) continue;  // no synth there to send $HDM
         switch (g_link_rx.feed(char(dr & 0xFF))) {
             case LineAssembler::Result::Line: g_synth.onLine(g_link_rx.line(), g_link_rx.length(), now); break;
             case LineAssembler::Result::Dropped: g_synth.onDropped(); break;

@@ -264,7 +264,7 @@ CORE1_RAM_CD Reply bay(const uint8_t* c, State& st) {
         if (n && n <= 64) return Reply{Reply::Kind::Take, n, 0, 0};
     } else if (c[4] == BAY_STATUS) {
         if (n) return Reply{Reply::Kind::Ask, n < BAY_STATUS_BYTES ? n : BAY_STATUS_BYTES, 0, 0};
-    } else if (c[4] == BAY_LIST) {
+    } else if (c[4] == BAY_LIST || c[4] == BAY_TITLES) {
         if (n) return Reply{Reply::Kind::Ask, n < BAY_LIST_BYTES ? n : BAY_LIST_BYTES, 0, 0};
     } else if (c[4] == BAY_SETTINGS) {
         if (n) return Reply{Reply::Kind::Ask, n < BAY_SETTINGS_BYTES ? n : BAY_SETTINGS_BYTES, 0, 0};

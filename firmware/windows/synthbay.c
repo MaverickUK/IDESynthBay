@@ -21,10 +21,12 @@
 #define RUN_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define OLD_KEY "Software\\IDE Synth Bay" /* where that version kept the volume */
 
-/* The firmware's functions and answers: src/mmc.h, src/bay_control.cpp, src/disc_list.h */
-enum { HELLO = 0, STATUS = 2, LIST = 3, REFRESH = 4, DISC = 5, VOLUME = 6, SETTINGS = 7, SET = 8 };
+/* The firmware's functions and answers: src/mmc.h, src/bay_control.cpp, src/disc_list.h,
+   src/disc_titles.h */
+enum { HELLO = 0, STATUS = 2, LIST = 3, REFRESH = 4, DISC = 5, VOLUME = 6, SETTINGS = 7, SET = 8, TITLES = 9 };
 enum { READING = 1, READY = 2 };
 enum { STATUS_BYTES = 128, LIST_BYTES = 512, SETTINGS_BYTES = 128, SET_BYTES = 80, NAME_BYTES = 66, MAX_DISCS = 256, PROTOCOL = 1 };
+enum { LABEL_BYTES = 2 * NAME_BYTES + 4 };
 #define S_DISC ((const char *)status + 16)
 #define S_NOTE ((const char *)status + 84)
 #define SET_DISC ((const char *)settings + 16)
@@ -42,8 +44,12 @@ static BOOL connected, busy;
 static int changing; /* half seconds left to wait for a disc change */
 static Drive drive;
 static BYTE hello[33], status[STATUS_BYTES + 1], settings[SETTINGS_BYTES + 1], page[LIST_BYTES];
-static char discs[MAX_DISCS][NAME_BYTES];
-static char wanted[NAME_BYTES];
+/* The discs on the card, by the names the menu shows */
+typedef struct {
+    char name[NAME_BYTES], title[NAME_BYTES]; /* its file's name; its full name, or "" */
+} Disc;
+static Disc disc_pool[MAX_DISCS], *discs[MAX_DISCS];
+static char wanted[LABEL_BYTES];
 static int disc_count, last_level;
 static const char *problem;
 
@@ -89,6 +95,84 @@ static BOOL connect_drive(void) {
     return TRUE;
 }
 
+/* The firmware's text is UTF-8, as SynthWifi writes it; Windows 95 has only its
+   own code page. Changes it in place to Windows-1252, '?' for a character it
+   hasn't. Text that isn't UTF-8 was saved on such a PC, and stays as it is. */
+static void from_utf8(char *text) {
+    static const struct {
+        WORD code;
+        BYTE byte;
+    } others[] = {{0x20AC, 0x80}, {0x2026, 0x85}, {0x0160, 0x8A}, {0x0152, 0x8C}, {0x017D, 0x8E}, {0x2018, 0x91},
+                  {0x2019, 0x92}, {0x201C, 0x93}, {0x201D, 0x94}, {0x2022, 0x95}, {0x2013, 0x96}, {0x2014, 0x97},
+                  {0x2122, 0x99}, {0x0161, 0x9A}, {0x0153, 0x9C}, {0x017E, 0x9E}, {0x0178, 0x9F}};
+    for (int pass = 0; pass < 2; ++pass) { /* the first only checks it */
+        BYTE *to = (BYTE *)text;
+        for (const BYTE *p = (const BYTE *)text; *p;) {
+            DWORD c = *p++;
+            int more = c < 0x80 ? 0 : c >= 0xC2 && c < 0xE0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : -1;
+            if (more < 0) return;
+            if (more) c &= 0x3Fu >> more;
+            while (more--) {
+                if ((*p & 0xC0) != 0x80) return;
+                c = c << 6 | (*p++ & 0x3F);
+            }
+            if (!pass) continue;
+            if (c >= 0x80 && (c < 0xA0 || c > 0xFF)) {
+                BYTE byte = '?';
+                for (int i = 0; i < (int)(sizeof others / sizeof others[0]); ++i)
+                    if (others[i].code == c) byte = others[i].byte;
+                c = byte;
+            }
+            *to++ = (BYTE)c;
+        }
+        if (pass) *to = 0;
+    }
+}
+
+static const char *shown_name(const Disc *d) { return d->title[0] ? d->title : d->name; }
+
+/* Disc `i` as it's shown: its full name if the card has one, else its file's.
+   With the file's name too if the disc next to it has the same one (GAME.ISO
+   and GAME.CUE share GAME.TXT). */
+static void disc_label(int i, char label[LABEL_BYTES]) {
+    const char *name = shown_name(discs[i]);
+    if (discs[i]->title[0] && ((i && lstrcmpiA(name, shown_name(discs[i - 1])) == 0) ||
+                               (i + 1 < disc_count && lstrcmpiA(name, shown_name(discs[i + 1])) == 0)))
+        wsprintfA(label, "%s (%s)", name, discs[i]->name);
+    else
+        lstrcpyA(label, name);
+}
+
+static int find_disc(const char *name) { /* -1: it isn't on the card */
+    for (int i = 0; i < disc_count; ++i)
+        if (lstrcmpiA(discs[i]->name, name) == 0) return i;
+    return -1;
+}
+
+/* The discs' full names, if the drive has any. Without them the files' names do. */
+static void get_titles(int per_page) {
+    for (int at = 0; at < disc_count; at += per_page) {
+        if (!command(TITLES, (BYTE)(at >> 8), (BYTE)at, ASPI_IN, page, LIST_BYTES) || page[5] != per_page) return;
+        for (int i = 0; i < per_page && at + i < disc_count; ++i) {
+            char *title = disc_pool[at + i].title;
+            memcpy(title, page + 16 + i * NAME_BYTES, NAME_BYTES - 1);
+            from_utf8(title);
+        }
+    }
+}
+
+static void sort_discs(void) {
+    for (int i = 0; i < disc_count; ++i) {
+        Disc *d = &disc_pool[i];
+        int at = i;
+        while (at && lstrcmpiA(shown_name(d), shown_name(discs[at - 1])) < 0) {
+            discs[at] = discs[at - 1];
+            --at;
+        }
+        discs[at] = d;
+    }
+}
+
 /* Has the drive read the card's folder, and gets the discs' names. */
 static BOOL get_discs(void) {
     disc_count = 0;
@@ -100,19 +184,24 @@ static BOOL get_discs(void) {
         Sleep(20);
     }
     if (page[4] != READY) return FALSE;
-    int total = page[0] | page[1] << 8, per_page = page[5];
+    int total = page[0] | page[1] << 8, per_page = page[5], count = 0;
+    BOOL titled = page[6], more = TRUE; /* 0 before 0.37.0-dev.25, which hadn't titles */
     if (total > MAX_DISCS) total = MAX_DISCS;
     if (!per_page || 16 + per_page * NAME_BYTES > LIST_BYTES) return FALSE;
-    while (disc_count < total) {
-        if (disc_count && !command(LIST, (BYTE)(disc_count >> 8), (BYTE)disc_count, ASPI_IN, page, LIST_BYTES))
-            return FALSE;
-        for (int i = 0; i < per_page && disc_count < total; ++i) {
-            memcpy(discs[disc_count], page + 16 + i * NAME_BYTES, NAME_BYTES);
-            discs[disc_count][NAME_BYTES - 1] = 0;
-            if (!discs[disc_count][0]) return TRUE; /* the list got shorter meanwhile */
-            ++disc_count;
+    while (more && count < total) {
+        if (count && !command(LIST, (BYTE)(count >> 8), (BYTE)count, ASPI_IN, page, LIST_BYTES)) return FALSE;
+        for (int i = 0; i < per_page && count < total; ++i) {
+            Disc *d = &disc_pool[count];
+            memset(d, 0, sizeof *d);
+            memcpy(d->name, page + 16 + i * NAME_BYTES, NAME_BYTES - 1);
+            more = d->name[0] != 0; /* or the list got shorter meanwhile */
+            if (!more) break;
+            ++count;
         }
     }
+    disc_count = count;
+    if (titled) get_titles(per_page);
+    sort_discs();
     return TRUE;
 }
 
@@ -277,7 +366,7 @@ static void save_settings(void) {
     }
     /* By its place in the list: the discs, then the tools disc, then one that's not on the card */
     if (disc >= 0 && disc != disc_was && disc <= disc_count) {
-        lstrcpyA(name, disc < disc_count ? discs[disc] : "tools");
+        lstrcpyA(name, disc < disc_count ? discs[disc]->name : "tools");
         if (!save_setting("cdrom", name)) {
             failed = "The disc at power-on";
             ++failures;
@@ -335,7 +424,7 @@ static void show_settings(void) {
     control("BUTTON", "OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 154, 214, 78, 24, IDOK);
     control("BUTTON", "Cancel", WS_TABSTOP, 240, 214, 78, 24, IDCANCEL);
 
-    speed_was = disc_was = -1;
+    speed_was = -1;
     for (int i = 0; i < SPEEDS; ++i) {
         SendMessageA(speed_box, CB_ADDSTRING, 0, (LPARAM)speeds[i].text);
         if (lstrcmpiA(speeds[i].value, SET_SPEED) == 0) speed_was = i;
@@ -343,9 +432,11 @@ static void show_settings(void) {
     for (int i = 0; i < LIGHTS; ++i) SendMessageA(light_box, CB_ADDSTRING, 0, (LPARAM)light_texts[settings[5] & 1][i]);
     light_was = settings[4] <= LIGHTS ? settings[4] - 1 : -1; /* 0, so none: firmware without the setting */
     for (int i = 0; i < disc_count; ++i) {
-        SendMessageA(disc_box, CB_ADDSTRING, 0, (LPARAM)discs[i]);
-        if (lstrcmpiA(discs[i], SET_DISC) == 0) disc_was = i;
+        char label[LABEL_BYTES];
+        disc_label(i, label);
+        SendMessageA(disc_box, CB_ADDSTRING, 0, (LPARAM)label);
     }
+    disc_was = find_disc(SET_DISC);
     SendMessageA(disc_box, CB_ADDSTRING, 0, (LPARAM) "Tools disc (built in)");
     if (lstrcmpiA(SET_DISC, "tools") == 0) disc_was = disc_count;
     if (disc_was < 0) {
@@ -383,12 +474,12 @@ static void add_icon(void) {
     if (!tray(NIM_ADD)) SetTimer(window, TIMER_ICON, 2000, NULL); /* no taskbar yet */
 }
 
-static void change_disc(const char *name) {
+static void change_disc(const char *name, const char *label) {
     static char data[64];
     int n = lstrlenA(name);
     memset(data, 0, sizeof data);
     memcpy(data, name, (size_t)n);
-    lstrcpyA(wanted, name);
+    lstrcpyA(wanted, label);
     if (!command(DISC, 0, 0, ASPI_OUT, data, (WORD)((n + 1) & ~1))) { /* whole words */
         say("The drive didn't take the change. Another one may still be under way, or the disc has gone from the SD card.",
             MB_ICONEXCLAMATION);
@@ -417,7 +508,11 @@ static void check_change(void) {
 static void show_status(void) {
     char s[800], line[200];
     const char *disc = S_DISC[0] ? S_DISC : "none";
-    wsprintfA(s, "Firmware %s\n\nDisc: %s\n", (const char *)hello + 8, disc);
+    int i = find_disc(S_DISC);
+    if (i >= 0 && discs[i]->title[0])
+        wsprintfA(s, "Firmware %s\n\nDisc: %s (%s)\n", (const char *)hello + 8, discs[i]->title, disc);
+    else
+        wsprintfA(s, "Firmware %s\n\nDisc: %s\n", (const char *)hello + 8, disc);
     if (!status[4])
         lstrcpyA(line, "CD music: not on this board\n");
     else if (status[6])
@@ -434,7 +529,7 @@ static void show_status(void) {
 }
 
 static void show_menu(void) {
-    char text[2 * NAME_BYTES + 60], path[MAX_PATH];
+    char label[LABEL_BYTES], text[2 * LABEL_BYTES], path[MAX_PATH];
     POINT at;
     if (busy) return;
     busy = TRUE;
@@ -449,14 +544,15 @@ static void show_menu(void) {
         int current = 0, rows = GetSystemMetrics(SM_CYSCREEN) / (GetSystemMetrics(SM_CYMENU) + 1) - 2;
         for (int i = 0; i < disc_count; ++i) {
             char *t = text;
-            for (const char *p = discs[i]; *p; ++p) {
+            disc_label(i, label);
+            for (const char *p = label; *p; ++p) {
                 if (*p == '&') *t++ = '&';
                 *t++ = *p;
             }
             *t = 0;
             AppendMenuA(menu, MF_STRING | off | (i && i % rows == 0 ? MF_MENUBARBREAK : 0), (UINT)(ID_DISCS + i), text);
-            if (lstrcmpiA(discs[i], S_DISC) == 0) current = ID_DISCS + i;
         }
+        if (find_disc(S_DISC) >= 0) current = ID_DISCS + find_disc(S_DISC);
         if (!disc_count)
             AppendMenuA(menu, MF_STRING | MF_GRAYED, 0,
                         listed ? "No .ISO or .CUE files on the SD card" : "The SD card's discs can't be read");
@@ -485,11 +581,13 @@ static void show_menu(void) {
     busy = FALSE;
 
     if (id >= ID_DISCS && id < ID_DISCS + disc_count) {
-        if (lstrcmpiA(discs[id - ID_DISCS], S_DISC) != 0) change_disc(discs[id - ID_DISCS]);
+        const char *name = discs[id - ID_DISCS]->name;
+        disc_label(id - ID_DISCS, label);
+        if (lstrcmpiA(name, S_DISC) != 0) change_disc(name, label);
     } else if (id == ID_TOOLS) {
-        if (lstrcmpiA(S_DISC, "tools") != 0) change_disc("tools");
+        if (lstrcmpiA(S_DISC, "tools") != 0) change_disc("tools", "The tools disc");
     } else if (id == ID_EJECT) {
-        change_disc("none");
+        change_disc("none", "No disc");
     } else if (id == ID_VOLUME) {
         show_volume();
     } else if (id == ID_SETTINGS) {

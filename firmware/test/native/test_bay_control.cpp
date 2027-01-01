@@ -9,6 +9,7 @@
 #include "atapi_device.h"
 #include "check.h"
 #include "disc_list.h"
+#include "disc_titles.h"
 
 using ata::Reg;
 
@@ -110,6 +111,79 @@ TEST(bay_disc_list) {
     CHECK_EQ(page[4], DiscList::NO_CARD);
 }
 
+TEST(bay_title_line) {
+    char t[DiscTitles::TITLE];
+    const auto find = [&t](const std::string& s) { return DiscTitles::find(s.data(), s.size(), t); };
+    CHECK(find("title=Doom\n"));
+    CHECK_STR(t, "Doom");
+    CHECK(find("\xEF\xBB\xBF Title = The 7th Guest \t\r\nyear=1993\r\n"));
+    CHECK_STR(t, "The 7th Guest");
+    CHECK(find("# title=no\n;title=no\nsubtitle=no\ntitles=no\ntitle\ndescription=title=no\ntitle=a=b, c"));
+    CHECK_STR(t, "a=b, c");
+    CHECK(find("title=A\tB"));
+    CHECK_STR(t, "A B");
+    for (const char* no : {"", "\n\n", "title", "title=", "title= \r\ntitle=late", "year=1993", "titl"}) {
+        CHECK(!find(no));
+        CHECK_STR(t, "");
+    }
+    // Cut to 64 bytes, never through a character
+    CHECK(find("title=" + std::string(64, 'x')));
+    CHECK_EQ(std::strlen(t), 64u);
+    CHECK(find("title=" + std::string(70, 'x')));
+    CHECK_EQ(std::strlen(t), 64u);
+    CHECK(find("title=" + std::string(63, 'x') + "\xC3\xA9" "clair"));
+    CHECK_STR(t, std::string(63, 'x').c_str());
+    CHECK(find("title=" + std::string(62, 'x') + "\xC3\xA9" "clair"));
+    CHECK_EQ(std::strlen(t), 64u);
+}
+
+TEST(bay_disc_titles) {
+    DiscList list;
+    DiscTitles titles;
+    const auto add = [&titles](const char* name, const std::string& text, bool room = true) {
+        titles.add(name, text.data(), text.size(), room);
+    };
+    list.start();
+    add("doom.txt", "title=Doom");  // before its disc, in another case
+    for (const char* name : {"DOOM.CUE", "DOOM.ISO", "DOOM2.ISO", "GUEST.ISO"}) list.add(name);
+    CHECK(titles.any());
+    add("GUEST.TXT", "title=The 7th Guest");
+    add("DOOM2.TXT", "year=1994");
+    add("README.DOC", "title=no");
+    list.finish(true);
+    CHECK_STR(titles.of("DOOM.ISO"), "Doom");
+    CHECK_STR(titles.of("DOOM.CUE"), "Doom");
+    CHECK_STR(titles.of("DOOM2.ISO"), "");
+    CHECK_STR(titles.of("README.ISO"), "");
+    uint8_t names[DiscList::PAGE], page[DiscList::PAGE];
+    list.page(1, names);
+    titles.page(list, 1, page);
+    CHECK(std::memcmp(names, page, DiscList::HEADER) == 0);
+    const char* const want[] = {"Doom", "", "The 7th Guest", ""};
+    for (int i = 0; i < 4; ++i) CHECK_STR(reinterpret_cast<char*>(page) + 16 + i * 66, want[i]);
+    CHECK_EQ(page[16 + 5], 0);  // nothing left of the name
+    titles.page(list, 65535, page);
+    CHECK_EQ(page[16], 0);
+    // Read again; with no heap to spare, only what there's room for already
+    titles.clear();
+    CHECK(!titles.any());
+    CHECK_STR(titles.of("DOOM.ISO"), "");
+    char name[16];
+    for (int i = 0; i < 100; ++i) {
+        std::snprintf(name, sizeof name, "D%03d.TXT", i);
+        add(name, "title=Disc number " + std::to_string(i), false);
+    }
+    CHECK_STR(titles.of("D000.ISO"), "Disc number 0");
+    CHECK_STR(titles.of("D099.ISO"), "");
+    // 256 of the longest
+    titles.clear();
+    for (int i = 0; i < 300; ++i) {
+        const std::string n = std::string(57, 'n') + std::to_string(100 + i);
+        add((n + ".TXT").c_str(), "title=" + std::string(61, 't') + std::to_string(100 + i));
+    }
+    CHECK_EQ(std::strlen(titles.of((std::string(57, 'n') + "355.ISO").c_str())), 64u);
+}
+
 TEST(bay_commands_reach_core_0) {
     for (uint8_t position : {0, 1}) {
         Host h(position);
@@ -130,6 +204,12 @@ TEST(bay_commands_reach_core_0) {
         h.core0();
         CHECK_EQ(h.readAll().size(), 512u);
         CHECK_EQ(h.asked[5], 2);
+        CHECK_EQ(h.asked[6], 3);
+        // ...and of the titles
+        h.start(mmc::BAY_TITLES, 2, 512);
+        h.core0();
+        CHECK_EQ(h.readAll().size(), 512u);
+        CHECK_EQ(h.asked[4], mmc::BAY_TITLES);
         CHECK_EQ(h.asked[6], 3);
         // No data
         h.start(mmc::BAY_REFRESH, 0, 0);
@@ -211,6 +291,8 @@ TEST(bay_reset_while_core_0_answers) {
 
 void run_bay_control_tests() {
     RUN(bay_disc_list);
+    RUN(bay_title_line);
+    RUN(bay_disc_titles);
     RUN(bay_commands_reach_core_0);
     RUN(bay_reset_while_core_0_answers);
 }
